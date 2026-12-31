@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Platformer</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ========================= -->
+<!-- MAIN MENU -->
+<!-- ========================= -->
+<div id="mainMenu" class="menu visible">
+  <h1>Platformer</h1>
+  <button id="playCampaignBtn">Play Campaign</button>
+  <button id="openLevelEditorButton">Level Editor</button>
+  <button id="openSettingsButton">Settings</button>
+</div>
+
+<!-- ========================= -->
+<!-- SETTINGS MENU -->
+<!-- ========================= -->
+<div id="settingsMenu" class="menu hidden">
+  <h1>Settings</h1>
+
+  <div class="setting">
+    <label for="shadowToggle">Shadows</label>
+    <input type="checkbox" id="shadowToggle" checked>
+  </div>
+
+  <div class="setting">
+    <label>Sensitivity</label>
+    <div class="sliderRow">
+      <input type="range" id="sensitivitySlider" min="0.001" max="0.01" step="0.001" value="0.002">
+      <span id="sensitivityValue">0.002</span>
+    </div>
+  </div>
+
+  <div class="setting">
+    <label for="invertYToggle">Invert Y</label>
+    <input type="checkbox" id="invertYToggle">
+  </div>
+
+  <div class="setting">
+    <label for="invertXToggle">Invert X</label>
+    <input type="checkbox" id="invertXToggle">
+  </div>
+
+  <div class="setting">
+    <label for="toggleSprint">Toggle Sprint</label>
+    <input type="checkbox" id="toggleSprint" checked>
+  </div>
+
+  <button id="backFromSettingsButton">Back</button>
+</div>
+
+<!-- ========================= -->
+<!-- LEVEL EDITOR MENU -->
+<!-- ========================= -->
+<div id="levelEditorMenu" class="menu hidden">
+  <h1>Level Editor</h1>
+
+  <div class="editor-actions">
+    <button id="createNewLevelBtn">Create New Level</button>
+  </div>
+
+  <div class="editor-section">
+    <h3>Level Data (JSON)</h3>
+    <textarea id="levelDataTextarea" placeholder="Paste level JSON here, upload a file, or click Create New Level..."></textarea>
+
+    <div id="editorStatus" class="editor-status"></div>
+
+    <div class="buttonRow">
+      <input type="file" id="importFileInput" accept=".json,.txt" style="display: none;">
+      <button id="uploadFileBtn">Upload File</button>
+      <button id="copyToClipboardBtn">Copy Text</button>
+    </div>
+  </div>
+
+  <div class="buttonRow">
+    <button id="playLevelBtn">Play Level</button>
+    <button id="backFromEditorButton">Back</button>
+  </div>
+</div>
+
+<!-- ========================= -->
+<!-- PAUSE MENU -->
+<!-- ========================= -->
+<div id="pauseMenu" class="menu hidden">
+  <h1>Paused</h1>
+  <button id="resumeButton">Resume</button>
+  <button id="restartButton">Restart Level</button>
+  <button id="openSettingsFromPauseButton">Settings</button>
+  <button id="mainMenuFromPauseBtn">Main Menu</button>
+</div>
+
+<!-- ========================= -->
+<!-- VICTORY MENU -->
+<!-- ========================= -->
+<div id="victoryMenu" class="menu hidden">
+  <h1>YOU WIN!</h1>
+  <p>Congratulations! You beat all the levels!</p>
+  <button id="victoryMainMenuBtn">Main Menu</button>
+</div>
+
+<!-- ========================= -->
+<!-- HUD (HIDDEN BY DEFAULT) -->
+<!-- ========================= -->
+<div id="hud" class="hidden">
+  <div id="healthContainer">
+    <div id="healthBar"></div>
+  </div>
+  <div id="staminaContainer">
+    <div id="staminaBar"></div>
+  </div>
+  <div id="combatInfo">Score: <span id="scoreValue">0</span></div>
+</div>
+
+<div id="game"></div>
+
+<script type="module" src="script.js"></script>
+</body>
+</html>
