@@ -47,7 +47,7 @@ export const character = {
     }
 
     this.player = root;
-    this.rig = { body, hips, spine, limbs, phase: 0, time: 0 };
+    this.rig = { body, hips, spine, limbs, phase: 0, time: 0, rollRotation: 0 };
     root.position.set(0, 3, 0);
     this.scene.add(root);
     this.createWindLines();
@@ -58,7 +58,15 @@ export const character = {
     if (!rig) return;
     const v = this.moveVelocity, speed = Math.hypot(v.x, v.z);
     rig.time += delta;
-    rig.phase += delta * Math.min(18, speed * 1.15);
+    rig.phase += delta * Math.min(24, speed * 1.05);
+
+    if (this.isRolling) {
+      rig.rollRotation += delta * (5.5 + Math.max(0, speed - 18) * 0.42);
+    } else {
+      const settledRoll = Math.round(rig.rollRotation / (Math.PI * 2)) * Math.PI * 2;
+      rig.rollRotation += (settledRoll - rig.rollRotation) * Math.min(1, delta * 10);
+    }
+    rig.body.rotation.x = rig.rollRotation;
 
     const onWall = this.isWallRunning || this.isWallClinging || this.isWallSliding;
     let heading = null;
@@ -72,7 +80,13 @@ export const character = {
     // Angles: lean, hip height, then [shoulder, elbow, hip, knee] for each side.
     let lean = 0.04, height = 0, l, r;
     const s = Math.sin(rig.phase), c = Math.cos(rig.phase);
-    if (this.isSliding) {
+    if (this.isMantling) {
+      lean = -0.55; height = 0.05;
+      l = [-2.2, -0.8, -1.1, 1.4]; r = [-2.2, -0.8, -1.1, 1.4];
+    } else if (this.isRolling) {
+      lean = -0.2; height = -0.48;
+      l = [0.8, -1.25, -1.5, 2.0]; r = [0.8, -1.25, -1.5, 2.0];
+    } else if (this.isSliding) {
       lean = -0.85; height = -0.55;
       l = [0.9, -0.3, -1.45, 0.15]; r = [-0.5, -0.9, -0.9, 1.5];
     } else if (this.isWallRunning) {
@@ -111,40 +125,53 @@ export const character = {
   createWindLines() {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(WIND_COUNT * 6), 3));
-    const material = new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthWrite: false, fog: false });
+    const material = new THREE.LineBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      depthTest: false,
+      fog: false
+    });
     this.windLines = new THREE.LineSegments(geometry, material);
     this.windLines.frustumCulled = false;
-    this.windSeeds = Array.from({ length: WIND_COUNT }, () => ({ angle: Math.random() * Math.PI * 2, radius: 1.8 + Math.random() * 5, offset: Math.random() }));
+    this.windLines.renderOrder = 1000;
+    this.windSeeds = Array.from({ length: WIND_COUNT }, () => ({
+      angle: Math.random() * Math.PI * 2,
+      radius: 0.68 + Math.random() * 0.42,
+      offset: Math.random()
+    }));
     this.windTravel = 0;
-    this.scene.add(this.windLines);
+    // Parent to the camera so the streaks stay in the viewport, not around the runner.
+    this.camera.add(this.windLines);
   },
 
   updateWindLines(delta) {
     const lines = this.windLines;
-    if (!lines) return;
+    if (!lines || !this.camera) return;
+
     const speed = this.velocity.length();
-    const strength = this.isPlaying() || this.isPaused() ? THREE.MathUtils.clamp((speed - 11) / 16, 0, 1) : 0;
+    const strength = this.isPlaying()
+      ? THREE.MathUtils.clamp((speed - 14) / 28, 0, 1)
+      : 0;
     lines.visible = strength > 0;
     if (!strength || this.isPaused()) return;
-    lines.material.opacity = 0.2 + strength * 0.55;
+    lines.material.opacity = 0.18 + strength * 0.62;
 
-    const forward = this.velocity.clone().normalize();
-    const side = new THREE.Vector3(0, 1, 0).cross(forward);
-    if (side.lengthSq() < 0.01) side.set(1, 0, 0);
-    side.normalize();
-    const up = forward.clone().cross(side);
-    this.windTravel += delta * speed / 22;
+    const depth = 8;
+    const halfHeight = depth * Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const halfWidth = halfHeight * this.camera.aspect;
+    this.windTravel += delta * (1.1 + speed * 0.075);
 
-    const attribute = lines.geometry.attributes.position, point = new THREE.Vector3();
+    const attribute = lines.geometry.attributes.position;
+    const zOffset = (0.35 + strength * 1.8);
     this.windSeeds.forEach((seed, i) => {
-      const along = 11 - ((seed.offset + this.windTravel) % 1) * 22;
-      point.copy(this.player.position)
-        .addScaledVector(side, Math.cos(seed.angle) * seed.radius)
-        .addScaledVector(up, Math.sin(seed.angle) * seed.radius)
-        .addScaledVector(forward, along);
-      attribute.setXYZ(i * 2, point.x, point.y, point.z);
-      point.addScaledVector(forward, -(0.6 + strength * 2.6));
-      attribute.setXYZ(i * 2 + 1, point.x, point.y, point.z);
+      const progress = (seed.offset + this.windTravel) % 1;
+      const z = -13 + progress * 8;
+      const x = Math.cos(seed.angle) * seed.radius * halfWidth;
+      const y = Math.sin(seed.angle) * seed.radius * halfHeight;
+      attribute.setXYZ(i * 2, x, y, z);
+      attribute.setXYZ(i * 2 + 1, x * 0.94, y * 0.94, z - zOffset);
     });
     attribute.needsUpdate = true;
   }

@@ -5,7 +5,7 @@ import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.m
 const RADIUS = 0.5;
 const OFFSETS = [-0.5, 0, 0.5];
 const WALKABLE = 0.55;          // minimum surface normal Y that counts as ground
-const MAX_SPEED = 40;
+const MAX_SPEED = 56;
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
 
@@ -28,6 +28,24 @@ export const physics = {
   groundNormal: new THREE.Vector3(0, 1, 0),
   noSnapTimer: 0,
   lungeTimer: 0,
+  isRolling: false,
+  isMantling: false,
+  mantleTimer: 0,
+  mantleCooldown: 0,
+  mantleDuration: 0.28,
+  mantleStart: null,
+  mantleEnd: null,
+  mantleDirection: new THREE.Vector3(),
+  mantleCarrySpeed: 0,
+  slideAcceleration: 13.5,
+  slideSteering: 3.2,
+  slideBrakeAcceleration: 30,
+  slideFriction: 0.18,
+  groundBrakeAcceleration: 30,
+  airBrakeAcceleration: 12,
+  airSteering: 8,
+  rollSpeedThreshold: 18,
+  rollAccelerationThreshold: 0.6,
 
   respawn() {
     const point = this.lastCheckpoint || this.spawnPoint || { x: 0, y: 3, z: 0 };
@@ -36,6 +54,9 @@ export const physics = {
     this.moveVelocity.set(0, 0, 0);
     this.isWallRunning = this.isWallSliding = this.isWallClinging = false;
     this.isTouchingWall = this.grounded = this.canJump = this.isSliding = false;
+    this.isRolling = this.isMantling = false;
+    this.mantleTimer = this.mantleCooldown = 0;
+    this.mantleStart = this.mantleEnd = null;
     this.wallRunTimer = this.wallJumpLockTimer = this.wallJumpCooldown = 0;
     this.wallJumpStaminaTimer = this.wallJumpMovementLockTimer = 0;
     this.jumpBufferTimer = this.coyoteTimer = this.noSnapTimer = 0;
@@ -56,6 +77,12 @@ export const physics = {
 
   physicsStep(dt) {
     const v = this.velocity, pos = this.player.position, keys = this.keys;
+    this.mantleCooldown = Math.max(0, this.mantleCooldown - dt);
+    if (this.isMantling) {
+      this.updateMantle(dt);
+      return;
+    }
+
     this.noSnapTimer = Math.max(0, this.noSnapTimer - dt);
     this.jumpBufferTimer -= dt;
     this.coyoteTimer = this.grounded ? this.coyoteTime : this.coyoteTimer - dt;
@@ -80,47 +107,89 @@ export const physics = {
     const speed = h.length();
     const n = this.groundNormal;
     const slope = Math.hypot(n.x, n.z);
-    this.isSliding = this.grounded && !!keys["c"] && (speed > 3 || slope > 0.08);
+    this.isSliding = this.grounded && !!keys["c"] && (speed > 1.5 || slope > 0.06);
 
-    // Turns the current velocity toward the input without losing speed.
-    const steer = (rate) => {
+    const turnTowardInput = (rate) => {
       const length = h.length();
-      if (length > 0.01) h.addScaledVector(wish, length * rate * dt).setLength(length);
+      if (!hasInput || length < 0.01) return;
+      const direction = h.clone().multiplyScalar(1 / length);
+      direction.lerp(wish, THREE.MathUtils.clamp(rate * dt, 0, 1)).normalize();
+      h.copy(direction.multiplyScalar(length));
+    };
+    const brake = (amount) => {
+      const length = h.length();
+      if (length > 0.001) h.multiplyScalar(Math.max(0, length - amount * dt) / length);
     };
 
     if (this.isSliding) {
-      h.x += this.gravity * 1.15 * n.y * n.x * dt;     // steeper = faster
-      h.z += this.gravity * 1.15 * n.y * n.z * dt;
-      h.multiplyScalar(Math.exp(-(slope > 0.08 ? 0.12 : 0.8) * dt));
-      if (hasInput) steer(1.6);
-    } else if (this.grounded) {
-      if (hasInput && speed > target + 0.5 && wish.dot(h) > 0) {
-        steer(5);                                      // keep momentum, bleed it off slowly
-        h.setLength(THREE.MathUtils.lerp(h.length(), target, 1 - Math.exp(-1.4 * dt)));
+      // A slide is a speed-building stance: downhill gravity and forward input
+      // add velocity, while reverse input acts as a strong, deliberate brake.
+      h.x += -n.x * n.y * this.gravity * 1.1 * dt;
+      h.z += -n.z * n.y * this.gravity * 1.1 * dt;
+      const alignment = h.lengthSq() > 0.01 ? wish.dot(h.clone().normalize()) : 1;
+
+      if (hasInput && alignment < -0.4) {
+        brake(this.slideBrakeAcceleration);
+        turnTowardInput(1.6);
       } else if (hasInput) {
-        h.lerp(wish.clone().multiplyScalar(target), 1 - Math.exp(-this.acceleration * dt));
+        h.addScaledVector(wish, this.slideAcceleration * dt);
+        turnTowardInput(this.slideSteering);
+      }
+
+      h.multiplyScalar(Math.exp(-(slope > 0.08 ? 0.035 : this.slideFriction) * dt));
+    } else if (this.grounded) {
+      const alignment = h.lengthSq() > 0.01 ? wish.dot(h.clone().normalize()) : 1;
+      if (hasInput && speed > 0.5 && alignment < -0.4) {
+        brake(this.groundBrakeAcceleration);
+      } else if (hasInput) {
+        if (h.length() < target) {
+          h.addScaledVector(wish, this.acceleration * dt);
+          if (h.length() > target) h.setLength(target);
+        } else {
+          // Retain earned speed while allowing the player to redirect it.
+          turnTowardInput(7);
+        }
       } else {
-        h.multiplyScalar(Math.max(0, 1 - this.friction * dt));
+        h.multiplyScalar(Math.exp(-this.friction * dt));
       }
     } else if (this.wallJumpLockTimer <= 0) {
-      if (hasInput && speed > target && wish.dot(h) > 0) steer(2.5);
-      else if (hasInput) h.lerp(wish.clone().multiplyScalar(target), 1 - Math.exp(-this.airAcceleration * dt));
-      else h.multiplyScalar(Math.max(0, 1 - (speed > this.maxSpeed ? 0.35 : this.airFriction) * dt));
+      const alignment = h.lengthSq() > 0.01 ? wish.dot(h.clone().normalize()) : 1;
+      if (hasInput && speed > 0.5 && alignment < -0.4) {
+        brake(this.airBrakeAcceleration);
+        turnTowardInput(this.airSteering * 0.45);
+      } else if (hasInput) {
+        h.addScaledVector(wish, this.airAcceleration * dt);
+        turnTowardInput(this.airSteering);
+      } else {
+        h.multiplyScalar(Math.exp(-this.airFriction * dt));
+      }
     }
+
     if (h.length() > MAX_SPEED) h.setLength(MAX_SPEED);
+    const nextSpeed = h.length();
+    const speedGain = (nextSpeed - speed) / Math.max(dt, 1e-5);
+    this.isRolling = this.isSliding &&
+      nextSpeed >= this.rollSpeedThreshold &&
+      speedGain > this.rollAccelerationThreshold;
+
     v.x = h.x;
     v.z = h.z;
 
     if (this.grounded) {
-      v.y = -(n.x * v.x + n.z * v.z) / n.y;            // follow the slope
+      v.y = -(n.x * v.x + n.z * v.z) / Math.max(0.05, n.y);
     } else {
       let gravity = this.gravity;
       if (this.jumpHeld && v.y > 0) gravity *= 0.45;
-      if (v.y < 0) gravity *= 1.4;
-      v.y = Math.max(-55, v.y - gravity * dt);
+      if (keys["c"]) gravity *= v.y < 0 ? 2.8 : 1.55;
+      else if (v.y < 0) gravity *= 1.4;
+      v.y = Math.max(keys["c"] ? -80 : -55, v.y - gravity * dt);
     }
 
     this.handleWalls(wish, sprinting);
+
+    // Check for a ledge before collision resolution removes velocity into the wall.
+    if (this.tryStartMantle()) return;
+
     this.handleJump(wish);
 
     const wasGrounded = this.grounded;
@@ -199,6 +268,90 @@ export const physics = {
     if (!hit) return null;
     const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
     return { point: hit.point, normal };
+  },
+
+  tryStartMantle() {
+    if (this.isMantling || this.mantleCooldown > 0 || this.wallJumpLockTimer > 0) return false;
+    if (this.velocity.y > 1.5 || this.velocity.y < -18) return false;
+
+    const horizontal = new THREE.Vector3(this.velocity.x, 0, this.velocity.z);
+    const speed = horizontal.length();
+    if (speed < 4.5) return false;
+    const direction = horizontal.normalize();
+
+    const wallRay = this.mantleWallRay || (this.mantleWallRay = new THREE.Raycaster());
+    const origin = this.player.position.clone();
+    origin.y += 0.15;
+    wallRay.set(origin, direction);
+    wallRay.far = 1.35;
+    const wallHits = wallRay.intersectObjects(this.colliders, false);
+    const wallHit = wallHits.find((hit) => {
+      if (!hit.face) return false;
+      const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+      return Math.abs(normal.y) < 0.35 && normal.dot(direction) < -0.45;
+    });
+    if (!wallHit) return false;
+
+    // Look just beyond the wall face for a walkable top surface.
+    const probe = this.player.position.clone().addScaledVector(direction, wallHit.distance + 0.72);
+    probe.y = this.player.position.y + 2.25;
+    const topRay = this.mantleTopRay || (this.mantleTopRay = new THREE.Raycaster());
+    topRay.set(probe, DOWN);
+    topRay.far = 3.4;
+    const topHits = topRay.intersectObjects(this.colliders, false);
+    const topHit = topHits.find((hit) => {
+      if (!hit.face) return false;
+      return hit.face.normal.clone().transformDirection(hit.object.matrixWorld).y >= WALKABLE;
+    });
+    if (!topHit) return false;
+
+    const targetY = topHit.point.y + 1.01;
+    const rise = targetY - this.player.position.y;
+    if (rise < 0.12 || rise > 1.65) return false;
+
+    this.mantleStart = this.player.position.clone();
+    this.mantleEnd = new THREE.Vector3(
+      probe.x + direction.x * 0.22,
+      targetY,
+      probe.z + direction.z * 0.22
+    );
+    this.mantleDirection.copy(direction);
+    this.mantleCarrySpeed = Math.min(MAX_SPEED, Math.max(6, speed * 0.82));
+    this.mantleTimer = 0;
+    this.isMantling = true;
+    this.isSliding = this.isRolling = false;
+    this.grounded = false;
+    this.jumpBufferTimer = 0;
+    this.velocity.set(0, 0, 0);
+    return true;
+  },
+
+  updateMantle(dt) {
+    if (!this.mantleStart || !this.mantleEnd) {
+      this.isMantling = false;
+      return;
+    }
+
+    this.mantleTimer += dt;
+    const t = THREE.MathUtils.clamp(this.mantleTimer / this.mantleDuration, 0, 1);
+    const eased = t * t * (3 - 2 * t);
+    this.player.position.lerpVectors(this.mantleStart, this.mantleEnd, eased);
+    this.player.position.y += Math.sin(Math.PI * t) * 0.38;
+
+    if (t >= 1) {
+      this.player.position.copy(this.mantleEnd);
+      this.velocity.set(
+        this.mantleDirection.x * this.mantleCarrySpeed,
+        0,
+        this.mantleDirection.z * this.mantleCarrySpeed
+      );
+      this.grounded = this.canJump = true;
+      this.groundNormal.copy(UP);
+      this.isMantling = this.isSliding = this.isRolling = false;
+      this.mantleCooldown = 0.42;
+      this.mantleStart = this.mantleEnd = null;
+      this.mantleTimer = 0;
+    }
   },
 
   handleJump(wish) {
