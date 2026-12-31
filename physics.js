@@ -186,6 +186,10 @@ export const physics = {
     }
 
     this.handleWalls(wish, sprinting);
+
+    // Check for a ledge before collision resolution removes velocity into the wall.
+    if (this.tryStartMantle()) return;
+
     this.handleJump(wish);
 
     const wasGrounded = this.grounded;
@@ -193,8 +197,6 @@ export const physics = {
     this.resolveCollisions();
     if (wasGrounded && !this.grounded && this.noSnapTimer <= 0) this.snapToGround();
     if (this.grounded) this.isWallRunning = this.isWallSliding = this.isWallClinging = false;
-
-    if (this.tryStartMantle()) return;
   },
 
   updateStamina(dt) {
