@@ -5,7 +5,8 @@ import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.m
 const RADIUS = 0.5;
 const OFFSETS = [-0.5, 0, 0.5];
 const WALKABLE = 0.55;          // minimum surface normal Y that counts as ground
-const MAX_SPEED = 56;
+const MAX_SPEED = 32;
+const MAX_SLIDE_SPEED = 26;
 const UP = new THREE.Vector3(0, 1, 0);
 const DOWN = new THREE.Vector3(0, -1, 0);
 
@@ -136,7 +137,9 @@ export const physics = {
         turnTowardInput(this.slideSteering);
       }
 
-      h.multiplyScalar(Math.exp(-(slope > 0.08 ? 0.035 : this.slideFriction) * dt));
+      const slideDrag = slope > 0.08 ? 0.42 : (hasInput ? this.slideFriction : this.friction);
+      h.multiplyScalar(Math.exp(-slideDrag * dt));
+      if (h.length() > MAX_SLIDE_SPEED) h.setLength(MAX_SLIDE_SPEED);
     } else if (this.grounded) {
       const alignment = h.lengthSq() > 0.01 ? wish.dot(h.clone().normalize()) : 1;
       if (hasInput && speed > 0.5 && alignment < -0.4) {
@@ -191,6 +194,12 @@ export const physics = {
     if (this.tryStartMantle()) return;
 
     this.handleJump(wish);
+    const horizontalSpeed = Math.hypot(v.x, v.z);
+    if (horizontalSpeed > MAX_SPEED) {
+      const scale = MAX_SPEED / horizontalSpeed;
+      v.x *= scale;
+      v.z *= scale;
+    }
 
     const wasGrounded = this.grounded;
     pos.addScaledVector(v, dt);
@@ -371,11 +380,15 @@ export const physics = {
     } else if (this.coyoteTimer > 0 && !this.isWallRunning) {
       const speed = Math.hypot(v.x, v.z);
       // Lunge: a fast jump right at the edge of a platform throws you forward.
-      const atEdge = !this.grounded || (speed > 0 &&
-        !this.groundBelow(pos.x + v.x / speed * 1.2, pos.z + v.z / speed * 1.2, 2.2));
+      const atEdge = this.grounded && speed >= 10 &&
+        !this.groundBelow(pos.x + v.x / speed * 1.0, pos.z + v.z / speed * 1.0, 2.2);
       v.y = this.jumpStrength + Math.max(0, v.y) * 0.6;
-      let boost = this.isSliding ? 1.08 : 1;
-      if (atEdge && speed >= 8) { boost = 1.35; v.y += 1; this.lungeTimer = 0.7; }
+      let boost = this.isSliding ? 1.02 : 1;
+      if (atEdge && speed >= 12) {
+        boost = 1.08;
+        v.y += 0.25;
+        this.lungeTimer = 0.25;
+      }
       v.x *= boost;
       v.z *= boost;
     } else {
