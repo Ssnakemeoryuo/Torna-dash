@@ -67,11 +67,11 @@ const Game = {
 
   // Player movement physics
   moveVelocity: new THREE.Vector3(),
-  acceleration: 14,
-  airAcceleration: 7,
-  friction: 6,
-  airFriction: 3,
-  maxSpeed: 9,
+  acceleration: 18,
+  airAcceleration: 16,
+  friction: 2.6,
+  airFriction: 0.25,
+  maxSpeed: 14,
 
   wallJumpForce: 14,
   wallJumpSideForce: 16,
@@ -1100,17 +1100,20 @@ const Game = {
     {
       name: "Level 1",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 40, h: 1, d: 40 },
-        { x: 0, y: 0, z: -10, w: 6, h: 4, d: 6},
-        { x: 8, y: 4, z: -18, w: 6, h: 1, d: 6 },
-        { x: -8, y: 6, z: -26, w: 6, h: 1, d: 6},
-        { x: 0, y: 9, z: -36, w: 10, h: 1, d: 10, type: "checkpoint"},
+        { x: 0, y: -0.5, z: 0, w: 50, h: 1, d: 56 },
+        { x: 0, y: 0, z: -10, w: 8, h: 4, d: 8},
+        { x: 8, y: 4, z: -18, w: 8, h: 1, d: 8 },
+        { x: -8, y: 6, z: -26, w: 8, h: 1, d: 8},
+        { x: 0, y: 9, z: -36, w: 12, h: 1, d: 14, type: "checkpoint"},
+
+        // Center launch ramp gives the player a fast route into the wall-jump section.
+        { x: 0, y: 2, z: -44, w: 10, h: 4, d: 18, shape: "ramp" },
 
         // MAIN WALL JUMP SECTION
         { x: 0, y: 38, z: -108, w: 4, h: 1, d: 4 },
         { x: -6, y: 42, z: -116, w: 2, h: 14, d: 4 },
         { x: 6, y: 46, z: -124, w: 2, h: 14, d: 4},
-        { x: 0, y: 54, z: -132, w: 12, h: 1, d: 12, type: "goal"  },
+        { x: 0, y: 54, z: -132, w: 16, h: 1, d: 16, type: "goal"  },
 
         // EARLY WALL SECTION
         { x: -6, y: 12, z: -44, w: 2, h: 8, d: 4 },
@@ -1119,7 +1122,7 @@ const Game = {
         { x: 6, y: 20, z: -68, w: 2, h: 8, d: 4 },
 
         // Tower platform
-        { x: 0, y: 24, z: -80, w: 8, h: 1, d: 16},
+        { x: 0, y: 24, z: -80, w: 10, h: 1, d: 20},
 
         // Tower section
         { x: 0, y: 37, z: -84, w: 8, h: 25, d: 8},
@@ -1131,7 +1134,7 @@ const Game = {
     {
       name: "Level 2",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 50, h: 1, d: 50 },
+        { x: 0, y: -0.5, z: 0, w: 60, h: 1, d: 60 },
         { x: 0, y: -0.5, z: -50, w: 4, h: 1, d: 6 },
         { x: 18, y: 1.5, z: -65, w: 4, h: 1, d: 6 },
         { x: 9, y: 1.5, z: -84, w: 4, h: 1, d: 2 },
@@ -1146,30 +1149,30 @@ const Game = {
       name: "Downhill",
       platforms: [
         { x: 0, y: -0.5, z: 0, w: 12, h: 1, d: 12 },
-        { x: 0, y: -6, z: -21, w: 8, h: 12, d: 30, shape: "ramp", rotation: { x: 0, y: Math.PI, z: 0 } },
-        { x: 0, y: -12.5, z: -46, w: 10, h: 1, d: 20, type: "checkpoint" },
-        { x: 0, y: -10.5, z: -60, w: 8, h: 3, d: 8, shape: "ramp" },
-        { x: 0, y: -12.5, z: -83, w: 10, h: 1, d: 24 },
-        { x: 0, y: -12.5, z: -100, w: 10, h: 1, d: 10, type: "goal" }
+        { x: 0, y: -7.5, z: -24, w: 12, h: 15, d: 38, shape: "ramp", rotation: { x: 0, y: Math.PI, z: 0 } },
+        { x: 0, y: -15.5, z: -50, w: 14, h: 1, d: 24, type: "checkpoint" },
+        { x: 0, y: -13.5, z: -68, w: 12, h: 4, d: 12, shape: "ramp" },
+        { x: 0, y: -15.5, z: -96, w: 14, h: 1, d: 28 },
+        { x: 0, y: -15.5, z: -120, w: 16, h: 1, d: 14, type: "goal" }
       ]
     },
     {
       name: "Liftoff",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 16, h: 1, d: 16 },
-        { x: 0, y: 2, z: -13, w: 8, h: 4, d: 10, shape: "curve" },
-        { x: 0, y: 2.5, z: -35, w: 10, h: 1, d: 20, type: "checkpoint" },
-        { x: 0, y: 4.5, z: -49, w: 8, h: 3, d: 8, shape: "ramp" },
-        { x: 0, y: 4.5, z: -70, w: 12, h: 1, d: 20, type: "goal" }
+        { x: 0, y: -0.5, z: 0, w: 20, h: 1, d: 22 },
+        { x: 0, y: 2, z: -14, w: 12, h: 5, d: 14, shape: "curve" },
+        { x: 0, y: 3, z: -39, w: 14, h: 1, d: 24, type: "checkpoint" },
+        { x: 0, y: 5, z: -55, w: 12, h: 4, d: 12, shape: "ramp" },
+        { x: 0, y: 5, z: -80, w: 16, h: 1, d: 26, type: "goal" }
       ]
     },
     {
       name: "Run the Wall",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 16, h: 1, d: 20 },
-        { x: 0, y: 4.5, z: -14, w: 10, h: 9, d: 8, type: "checkpoint" },
-        { x: 0, y: 4.5, z: -28, w: 8, h: 9, d: 20, shape: "ramp", rotation: { x: 0, y: Math.PI, z: 0 } },
-        { x: 0, y: -0.5, z: -46, w: 14, h: 1, d: 16, type: "goal" }
+        { x: 0, y: -0.5, z: 0, w: 20, h: 1, d: 26 },
+        { x: 0, y: 4.5, z: -17, w: 12, h: 9, d: 12, type: "checkpoint" },
+        { x: 0, y: 4.5, z: -34, w: 12, h: 9, d: 26, shape: "ramp", rotation: { x: 0, y: Math.PI, z: 0 } },
+        { x: 0, y: -0.5, z: -58, w: 18, h: 1, d: 22, type: "goal" }
       ]
     }
   ],
@@ -1184,10 +1187,10 @@ const Game = {
   cameraPitch: 0,
 
   // Settings
-  gravity: 28,
+  gravity: 30,
   moveSpeed: 7,
   jumpForce: 11,
-  sprintMultiplier: 1.7,
+  sprintMultiplier: 1.65,
   mouseSensitivity: 0.002,
 
   // State
@@ -1265,7 +1268,7 @@ const Game = {
   createScene() {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x87ceeb);
-    this.scene.fog = new THREE.Fog(0x87ceeb, 25, 100);
+    this.scene.fog = new THREE.Fog(0x87ceeb, 38, 260);
   },
 
   createRenderer() {
@@ -3163,7 +3166,7 @@ const Game = {
       ).length();
 
     const maxSpeed =
-      this.maxSpeed * this.sprintMultiplier;
+      this.maxSpeed * this.sprintMultiplier * 1.65;
 
     const speed01 =
       THREE.MathUtils.clamp(
@@ -3173,10 +3176,10 @@ const Game = {
       );
 
     const speedCurve =
-      Math.pow(speed01, 1.5);
+      Math.pow(speed01, 1.2);
 
-    const baseFov = 75;
-    const maxFov = 88;
+    const baseFov = 74;
+    const maxFov = 95;
 
     const targetFov =
       baseFov + (maxFov - baseFov) * speedCurve;
