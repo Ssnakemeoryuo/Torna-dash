@@ -69,8 +69,8 @@ const Game = {
   moveVelocity: new THREE.Vector3(),
   acceleration: 18,
   airAcceleration: 16,
-  friction: 2.6,
-  airFriction: 0.25,
+  friction: 4.5,
+  airFriction: 1.2,
   maxSpeed: 14,
 
   wallJumpForce: 14,
