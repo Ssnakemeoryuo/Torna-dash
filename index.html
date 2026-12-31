@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Platformer</title>
+  <title>Torna Dash</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -12,10 +12,11 @@
 <!-- MAIN MENU -->
 <!-- ========================= -->
 <div id="mainMenu" class="menu visible">
-  <h1>Platformer</h1>
+  <h1 class="logo">TORNA <span>DASH</span></h1>
   <button id="playCampaignBtn">Play Campaign</button>
   <button id="openLevelEditorButton">Level Editor</button>
   <button id="openSettingsButton">Settings</button>
+  <p class="hint"><b>WASD</b> move · <b>Space</b> jump · <b>Shift</b> sprint · <b>C</b> slide · <b>R</b> respawn · <b>P</b> pause</p>
 </div>
 
 <!-- ========================= -->
@@ -99,8 +100,8 @@
 <!-- VICTORY MENU -->
 <!-- ========================= -->
 <div id="victoryMenu" class="menu hidden">
-  <h1>YOU WIN!</h1>
-  <p>Congratulations! You beat all the levels!</p>
+  <h1>You Win!</h1>
+  <p>You beat every level.</p>
   <button id="victoryMainMenuBtn">Main Menu</button>
 </div>
 
@@ -108,16 +109,10 @@
 <!-- HUD (HIDDEN BY DEFAULT) -->
 <!-- ========================= -->
 <div id="hud" class="hidden">
-  <div id="healthContainer">
-    <div id="healthBar"></div>
-  </div>
   <div id="staminaContainer">
     <div id="staminaBar"></div>
   </div>
-  <div id="combatInfo">Score: <span id="scoreValue">0</span></div>
 </div>
-
-<div id="game"></div>
 
 <script type="module" src="script.js"></script>
 </body>

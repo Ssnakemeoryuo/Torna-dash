@@ -3,6 +3,10 @@
 // ==============================
 
 import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.165.0/build/three.module.js";
+import { buildGeometry } from "./shapes.js";
+import { physics } from "./physics.js";
+import { character } from "./character.js";
+import { editorUI } from "./ui.js";
 
 // ==============================
 // GAME
@@ -348,17 +352,7 @@ const Game = {
     const shadowToggle = this.shadowToggle || document.getElementById("shadowToggle");
     if (shadowToggle && this.renderer) {
       const shadowsEnabled = shadowToggle.checked;
-      this.renderer.shadowMap.enabled = shadowsEnabled;
-      this.renderer.shadowMap.needsUpdate = true;
-
-      if (this.scene) {
-        this.scene.traverse((obj) => {
-          if (obj.isMesh && !obj.userData?.isTrigger) {
-            obj.castShadow = shadowsEnabled;
-            obj.receiveShadow = shadowsEnabled;
-          }
-        });
-      }
+      if (this.sun) this.sun.castShadow = shadowsEnabled;
     }
 
     const invertXToggle = this.invertXToggle || document.getElementById("invertX");
@@ -390,17 +384,7 @@ const Game = {
 
     if (this.pauseShadowToggle && this.renderer) {
       const shadowsEnabled = this.pauseShadowToggle.checked;
-      this.renderer.shadowMap.enabled = shadowsEnabled;
-      this.renderer.shadowMap.needsUpdate = true;
-
-      if (this.scene) {
-        this.scene.traverse((obj) => {
-          if (obj.isMesh && !obj.userData?.isTrigger) {
-            obj.castShadow = shadowsEnabled;
-            obj.receiveShadow = shadowsEnabled;
-          }
-        });
-      }
+      if (this.sun) this.sun.castShadow = shadowsEnabled;
     }
 
     if (this.pauseInvertXToggle) this.invertX = this.pauseInvertXToggle.checked;
@@ -826,7 +810,8 @@ const Game = {
         x: Number(p.x) || 0, y: Number(p.y) || 0, z: Number(p.z) || 0,
         w: Math.max(.25, Number(p.w) || 1), h: Math.max(.25, Number(p.h) || 1), d: Math.max(.25, Number(p.d) || 1),
         rotation: p.rotation || {x:0,y:0,z:0},
-        type: p.type === "checkpoint" || p.type === "goal" ? p.type : "normal"
+        type: p.type === "checkpoint" || p.type === "goal" ? p.type : "normal",
+        shape: p.shape === "ramp" || p.shape === "curve" ? p.shape : "box"
       };
       this.createPlatformFromData(normalized);
     }
@@ -853,6 +838,7 @@ const Game = {
       group.userData={isTrigger:true,role:type,blockData:block,collected:false,armed:type!=="checkpoint",side};
       group.castShadow=false;group.receiveShadow=false;
       this.scene.add(group);
+      group.updateMatrixWorld(true);
       if(isGoal)this.goalTriggers.push(group);else this.checkpointTriggers.push(group);
       return group;
     };
@@ -893,40 +879,16 @@ const Game = {
       }
     }
 
-    if (this.player) {
-      if (this.player.position && typeof this.player.position.set === "function") {
-        this.player.position.set(spawnPos.x, spawnPos.y, spawnPos.z);
-      }
-      this.player.visible = true;
-    }
-
-    if (this.playerMesh) {
-      this.playerMesh.visible = true;
-    }
-
-    if (this.camera && this.player && this.camera.position && this.camera.parent !== this.player) {
-      this.camera.position.set(spawnPos.x, spawnPos.y + 1.6, spawnPos.z);
-    }
-
-    if (this.velocity && typeof this.velocity.set === "function") {
-      this.velocity.set(0, 0, 0);
-    }
-    if (this.moveVelocity && typeof this.moveVelocity.set === "function") {
-      this.moveVelocity.set(0, 0, 0);
-    }
-
-    this.isWallRunning = false;
-    this.isWallSliding = false;
-    this.isWallClinging = false;
-    this.isTouchingWall = false;
-    this.wallRunTimer = 0;
-    this.wallJumpLockTimer = 0;
-    this.wallJumpCooldown = 0;
-    this.wallJumpStaminaTimer = 0;
-    this.wallJumpMovementLockTimer = 0;
-
+    this.spawnPoint = spawnPos;
+    this.cameraRotation = Math.PI;
+    this.cameraPitch = 0;
+    this.lungeTimer = 0;
     this.maxStamina = this.maxStamina || 100;
-    this.stamina = this.maxStamina;
+    if (this.player) {
+      this.player.rotation.y = Math.PI;
+      this.player.visible = true;
+      this.respawn();
+    }
     this.updateStaminaUI();
   },
 
@@ -969,8 +931,7 @@ const Game = {
 
       if (savedData && (savedData.platforms || Array.isArray(savedData))) {
         const platforms = savedData.platforms || savedData;
-        this.buildLevelFromData(platforms);
-        this.resetPlayerState();
+        this.buildLevelFromData(platforms, savedData);
       } else if (this.customLevels && this.customLevels[this.currentCustomLevelIndex || 0]) {
         this.loadCustomLevel(this.currentCustomLevelIndex || 0);
       } else {
@@ -1182,25 +1143,33 @@ const Game = {
       ]
     },
     {
-      name: "Level 3",
+      name: "Downhill",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 40, h: 1, d: 40 },
-        { x: 0, y: -0.5, z: -40, w: 40, h: 1, d: 40 , type: "goal"}
+        { x: 0, y: -0.5, z: 0, w: 12, h: 1, d: 12 },
+        { x: 0, y: -6, z: -21, w: 8, h: 12, d: 30, shape: "ramp", rotation: { x: 0, y: Math.PI, z: 0 } },
+        { x: 0, y: -12.5, z: -46, w: 10, h: 1, d: 20, type: "checkpoint" },
+        { x: 0, y: -10.5, z: -60, w: 8, h: 3, d: 8, shape: "ramp" },
+        { x: 0, y: -12.5, z: -83, w: 10, h: 1, d: 24 },
+        { x: 0, y: -12.5, z: -100, w: 10, h: 1, d: 10, type: "goal" }
       ]
     },
     {
-      name: "Level 4",
+      name: "Liftoff",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 40, h: 1, d: 40 },
-        { x: 0, y: -0.5, z: -40, w: 40, h: 1, d: 40 , type: "goal"}
+        { x: 0, y: -0.5, z: 0, w: 16, h: 1, d: 16 },
+        { x: 0, y: 2, z: -13, w: 8, h: 4, d: 10, shape: "curve" },
+        { x: 0, y: 2.5, z: -35, w: 10, h: 1, d: 20, type: "checkpoint" },
+        { x: 0, y: 4.5, z: -49, w: 8, h: 3, d: 8, shape: "ramp" },
+        { x: 0, y: 4.5, z: -70, w: 12, h: 1, d: 20, type: "goal" }
       ]
     },
     {
-      name: "Level 5",
+      name: "Run the Wall",
       platforms: [
-        { x: 0, y: -0.5, z: 0, w: 40, h: 1, d: 40 },
-        { x: 0, y: -0.5, z: -40, w: 40, h: 1, d: 40 , type: "checkpoint"},
-        { x: 0, y: -0.5, z: -80, w: 40, h: 1, d: 40 , type: "goal"}
+        { x: 0, y: -0.5, z: 0, w: 16, h: 1, d: 20 },
+        { x: 0, y: 4.5, z: -14, w: 10, h: 9, d: 8, type: "checkpoint" },
+        { x: 0, y: 4.5, z: -28, w: 8, h: 9, d: 20, shape: "ramp", rotation: { x: 0, y: Math.PI, z: 0 } },
+        { x: 0, y: -0.5, z: -46, w: 14, h: 1, d: 16, type: "goal" }
       ]
     }
   ],
@@ -1282,6 +1251,7 @@ const Game = {
     this.createWorld();
     this.createPlayer();
     this.setupControls();
+    this.setupBrowserGuards();
 
     // Build the Level 1 background display
     this.setupMenuView();
@@ -1296,46 +1266,6 @@ const Game = {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x87ceeb);
     this.scene.fog = new THREE.Fog(0x87ceeb, 25, 100);
-  },
-
-  createCheckpointHUD() {
-    if (this.checkpointHUD) {
-      this.checkpointHUD.remove();
-    }
-
-    const hud = document.createElement("div");
-
-    hud.style.position = "fixed";
-    hud.style.top = "16px";
-    hud.style.left = "16px";
-    hud.style.padding = "10px 14px";
-    hud.style.background = "rgba(0,0,0,.55)";
-    hud.style.border = "2px solid white";
-    hud.style.borderRadius = "10px";
-    hud.style.color = "white";
-    hud.style.fontFamily = "Arial, sans-serif";
-    hud.style.fontSize = "18px";
-    hud.style.fontWeight = "bold";
-    hud.style.textShadow = "0 1px 3px rgba(0,0,0,.8)";
-    hud.style.pointerEvents = "none";
-    hud.style.zIndex = "100";
-
-    hud.innerHTML = "0/0";
-
-    document.body.appendChild(hud);
-    this.checkpointHUD = hud;
-  },
-
-  updateCheckpointHUD() {
-    if (!this.checkpointHUD) return;
-
-    const current = this.checkpointsCollected ?? 0;
-    const total = this.totalCheckpoints ?? 0;
-
-    this.checkpointHUD.innerHTML = `${current}/${total}`;
-
-    const unlocked = current >= total;
-    this.checkpointHUD.style.borderColor = unlocked ? "#ff4444" : "#ffffff";
   },
 
   createRenderer() {
@@ -1458,8 +1388,8 @@ const Game = {
 
   createPlatformFromData(data) {
     const texture = this.createCheckerTexture("#c8c8c8", "#a8a8a8");
-    const geometry = this.applyConsistentBoxUVs(new THREE.BoxGeometry(data.w, data.h, data.d), data.w, data.h, data.d);
-    const material = new THREE.MeshStandardMaterial({ map: texture });
+    const geometry = buildGeometry(data.shape, data.w, data.h, data.d);
+    const material = new THREE.MeshStandardMaterial({ map: texture, side: THREE.DoubleSide, shadowSide: THREE.BackSide });
     const mesh = new THREE.Mesh(geometry, material);
     mesh.position.set(data.x, data.y, data.z);
     mesh.rotation.set(Number(data.rotation?.x)||0,Number(data.rotation?.y)||0,Number(data.rotation?.z)||0);
@@ -1475,20 +1405,6 @@ const Game = {
   createStandaloneTriggerFromData(data, type) {
     // Legacy API compatibility: roles are now attached to solid blocks.
     return null;
-  },
-
-  // ==============================
-  // PLAYER
-  // ==============================
-  createPlayer() {
-    const geometry = new THREE.CapsuleGeometry(0.5, 1);
-    const material = new THREE.MeshStandardMaterial({ color: 0xff4444 });
-
-    this.player = new THREE.Mesh(geometry, material);
-    this.player.position.set(0, 3, 0);
-    this.player.castShadow = true;
-
-    this.scene.add(this.player);
   },
   
   // ==========================================
@@ -1610,269 +1526,6 @@ const Game = {
     this.setupMenuView();
   },
 
-  createEditorUI() {
-    const ui = document.createElement("div");
-    ui.id = "threeLevelEditorUI";
-    Object.assign(ui.style, {
-      position: "fixed", inset: "0", zIndex: "1000", pointerEvents: "none",
-      fontFamily: "Arial, sans-serif", color: "white"
-    });
-
-    const makeButton = (label, fn) => {
-      const b = document.createElement("button");
-      b.type = "button"; b.textContent = label;
-      Object.assign(b.style, {
-        padding: "7px 9px", border: "1px solid rgba(255,255,255,.28)",
-        borderRadius: "7px", background: "#222", color: "white", cursor: "pointer",
-        fontWeight: "bold", boxSizing: "border-box"
-      });
-      b.addEventListener("click", fn);
-      return b;
-    };
-
-    const panel = document.createElement("div");
-    Object.assign(panel.style, {
-      position: "relative", width: "350px",
-      maxHeight: "calc(100vh - 24px)", overflowY: "auto", padding: "12px",
-      background: "rgba(10,10,10,.9)", border: "1px solid rgba(255,255,255,.35)",
-      borderRadius: "10px", boxSizing: "border-box", pointerEvents: "auto",
-      backdropFilter: "blur(8px)"
-    });
-
-    const title = document.createElement("div");
-    title.textContent = "FULL 3D LEVEL EDITOR";
-    Object.assign(title.style, {fontWeight:"bold",fontSize:"19px",marginBottom:"9px"});
-    panel.appendChild(title);
-
-    const topRow = document.createElement("div");
-    topRow.style.display = "grid";
-    topRow.style.gridTemplateColumns = "repeat(4, 1fr)";
-    topRow.style.gap = "5px";
-    const modeButton = (label, key, hotkey) => {
-      const b = makeButton(`${hotkey} ${label}`, () => {
-        this.editorMode = key;
-        this.removeEditorPreview();
-        this.setEditorPalettePreviewVisible(key === "place");
-        if(this.editorPlacePanel)this.editorPlacePanel.style.display=key==="place"?"block":"none";if(this.editorRightInfo)this.editorRightInfo.style.display=key==="place"?"none":"block";
-        if (key === "place") this.ensureEditorPreview();
-        this.updateEditorSelectionHelper();
-        this.editorUpdateModeButtons();
-        this.updateEditorStatus();
-      });
-      this.editorModeButtons ||= {};
-      this.editorModeButtons[key] = b;
-      return b;
-    };
-    topRow.append(
-      modeButton("Select", "select", "1"),
-      modeButton("Place", "place", "2"),
-      modeButton("Scale", "scale", "3"),
-      modeButton("Rotate", "rotate", "4")
-    );
-    panel.appendChild(topRow);
-
-    const historyRow = document.createElement("div");
-    historyRow.style.display = "grid";
-    historyRow.style.gridTemplateColumns = "1fr 1fr 1fr";
-    historyRow.style.gap = "5px";
-    historyRow.style.marginTop = "6px";
-    historyRow.append(
-      makeButton("Undo", () => this.editorUndo()),
-      makeButton("Redo", () => this.editorRedo()),
-      makeButton("Keybinds", () => this.toggleEditorKeybinds())
-    );
-    panel.appendChild(historyRow);
-
-    const actionRow = document.createElement("div");
-    actionRow.style.display = "grid";
-    actionRow.style.gridTemplateColumns = "repeat(3, 1fr)";
-    actionRow.style.gap = "5px";
-    actionRow.style.marginTop = "6px";
-    actionRow.append(
-      makeButton("New Level", () => this.enterLevelEditor({newLevel:true})),
-      makeButton("Play Level", () => this.playEditorLevel()),
-      makeButton("Export", () => this.exportEditorLevel()),
-      makeButton("Import", () => this.editorImportFileInput?.click()),
-      makeButton("Exit", () => this.exitLevelEditor())
-    );
-    panel.appendChild(actionRow);
-
-    const paletteTitle = document.createElement("div");
-    paletteTitle.textContent = "Block Palette";
-    paletteTitle.style.cssText = "font-weight:bold;margin:12px 0 6px;border-bottom:1px solid rgba(255,255,255,.2);padding-bottom:4px";
-
-    const paletteCard = document.createElement("div");
-    Object.assign(paletteCard.style, {background:"rgba(255,255,255,.06)",padding:"7px",borderRadius:"8px"});
-    const paletteCanvas = document.createElement("canvas");
-    paletteCanvas.width = 230; paletteCanvas.height = 130;
-    paletteCanvas.style.width = "100%";
-    paletteCanvas.style.height = "130px";
-    paletteCanvas.style.display = "block";
-    paletteCanvas.style.background = "#111";
-    const roleRow = document.createElement("div");
-    roleRow.style.display = "grid"; roleRow.style.gridTemplateColumns = "repeat(3,1fr)"; roleRow.style.gap = "5px"; roleRow.style.marginTop = "24px";
-    this.editorRoleButtons = {};
-    for (const role of ["normal","checkpoint","goal"]) {
-      const b = makeButton(role[0].toUpperCase()+role.slice(1), () => {
-        this.editorPlacementRole = role;
-        this.updateEditorRoleButtons();
-        this.updateEditorPalettePreview();
-        if (this.editorMode === "place") this.ensureEditorPreview(true);
-      });
-      this.editorRoleButtons[role] = b;
-      roleRow.appendChild(b);
-    }
-    paletteCard.appendChild(roleRow);
-    const placeNow = makeButton("Place Block (2)", () => {
-      this.editorMode = "place"; if(this.editorPlacePanel)this.editorPlacePanel.style.display="block"; this.ensureEditorPreview(true); this.editorUpdateModeButtons(); this.updateEditorStatus();
-    });
-    placeNow.style.marginTop = "8px";
-    paletteCard.appendChild(placeNow);
-    const gateSideRow=document.createElement("div");gateSideRow.style.display="grid";gateSideRow.style.gridTemplateColumns="1fr 1fr";gateSideRow.style.gap="5px";gateSideRow.style.marginTop="8px";
-    this.editorPlacementSide=this.editorPlacementSide||"x";
-    for(const side of ["x","z"]){const b=makeButton(`Gate spans ${side.toUpperCase()}`,()=>{this.editorPlacementSide=side;this.updateEditorRoleButtons();this.updateEditorPalettePreview();if(this.editorMode==="place")this.ensureEditorPreview(true);});b.dataset.gateSide=side;gateSideRow.appendChild(b);}
-    this.editorGateSideButtons={x:gateSideRow.children[0],z:gateSideRow.children[1]};
-    paletteCard.appendChild(gateSideRow);
-
-    // Keep the rotating 3D block preview at the TOP of the Place Mode panel.
-    // The picker controls stay underneath it.
-    paletteCanvas.style.marginTop = "0";
-    paletteCanvas.style.marginBottom = "12px";
-    paletteCanvas.style.borderRadius = "7px";
-
-    this.editorPaletteCard=paletteCard;
-    this.editorPaletteCanvas = paletteCanvas;
-    this.createEditorPalettePreview();
-    this.setEditorPalettePreviewVisible(this.editorMode === "place");
-
-    const triggerRow = document.createElement("div");
-    triggerRow.style.cssText="display:flex;flex-direction:column;gap:6px;margin-top:7px;font-size:12px";
-    const triggerToggle = document.createElement("label");
-    triggerToggle.style.cssText="display:flex;align-items:center;gap:7px";
-    const triggerCheck = document.createElement("input"); triggerCheck.type="checkbox"; triggerCheck.checked=this.editorShowTriggers;
-    triggerCheck.addEventListener("change",()=>{this.editorShowTriggers=triggerCheck.checked;this.updateAllEditorRoleVisuals();});
-    triggerToggle.append(triggerCheck,document.createTextNode("Show trigger labels"));
-    const markerToggle=document.createElement("label"); markerToggle.style.cssText="display:flex;align-items:center;gap:7px";
-    const markerCheck=document.createElement("input"); markerCheck.type="checkbox"; markerCheck.checked=this.editorShowMarkersThroughWalls;
-    markerCheck.addEventListener("change",()=>{this.editorShowMarkersThroughWalls=markerCheck.checked;this.updateAllEditorRoleVisuals();this.updateEditorStartMarker();});
-    markerToggle.append(markerCheck,document.createTextNode("Show Start / Checkpoints / Goals"));
-    const alignToggle=document.createElement("label"); alignToggle.style.cssText="display:flex;align-items:center;gap:7px";
-    const alignCheck=document.createElement("input"); alignCheck.type="checkbox"; alignCheck.checked=this.editorAutoAlign;
-    alignCheck.addEventListener("change",()=>this.editorAutoAlign=alignCheck.checked);
-    alignToggle.append(alignCheck,document.createTextNode("Auto-align blocks"));
-    triggerRow.append(triggerToggle,markerToggle,alignToggle); panel.appendChild(triggerRow);
-
-    const levelNameTitle=document.createElement("div");levelNameTitle.textContent="Level";levelNameTitle.style.cssText="font-weight:bold;margin:12px 0 6px;border-bottom:1px solid rgba(255,255,255,.2);padding-bottom:4px";panel.appendChild(levelNameTitle);
-    const levelNameInput=document.createElement("input");levelNameInput.type="text";levelNameInput.value=this.editorLevelName||"Untitled Level";levelNameInput.placeholder="Level name";Object.assign(levelNameInput.style,{width:"100%",boxSizing:"border-box",padding:"6px",borderRadius:"5px",border:"1px solid rgba(255,255,255,.2)",background:"#151515",color:"white"});levelNameInput.addEventListener("change",()=>{this.editorLevelName=levelNameInput.value.trim()||"Untitled Level";this.editorRecordHistory("Rename level");});panel.appendChild(levelNameInput);this.editorLevelNameField=levelNameInput;
-
-    const inspectorTitle = document.createElement("div");
-    inspectorTitle.textContent = "Inspector";
-    inspectorTitle.style.cssText = "font-weight:bold;margin:12px 0 6px;border-bottom:1px solid rgba(255,255,255,.2);padding-bottom:4px";
-    panel.appendChild(inspectorTitle);
-
-    const makeField = (label, value, step, onInput) => {
-      const wrap = document.createElement("label");
-      wrap.style.display = "grid"; wrap.style.gridTemplateColumns = "80px 1fr"; wrap.style.gap = "6px"; wrap.style.alignItems = "center"; wrap.style.marginBottom = "4px";
-      const span = document.createElement("span"); span.textContent = label; span.style.fontSize = "12px";
-      const input = document.createElement("input"); input.type = "number"; input.step = String(step); input.value = String(value);
-      Object.assign(input.style,{width:"100%",boxSizing:"border-box",padding:"5px",borderRadius:"5px",border:"1px solid rgba(255,255,255,.2)",background:"#151515",color:"white"});
-      input.addEventListener("change", () => onInput(Number(input.value)));
-      wrap.append(span,input); return {wrap,input};
-    };
-    const fields = {};
-    for (const [key,label,step] of [["x","X",0.1],["y","Y",0.1],["z","Z",0.1],["w","Width",0.1],["h","Height",0.1],["d","Depth",0.1],["rx","Rot X°",1],["ry","Rot Y°",1],["rz","Rot Z°",1]]) {
-      const f=makeField(label,0,step,v=>this.editorFieldChanged(key,v)); fields[key]=f.input; panel.appendChild(f.wrap);
-    }
-    this.editorFields = fields;
-
-    const roleTitle=document.createElement("div");roleTitle.textContent="Block Role";roleTitle.style.cssText="font-weight:bold;margin:9px 0 5px;font-size:12px";panel.appendChild(roleTitle);
-    const roleInspectorRow=document.createElement("div");roleInspectorRow.style.cssText="display:grid;grid-template-columns:repeat(3,1fr);gap:5px";
-    this.editorInspectorRoleButtons={};
-    for(const role of ["normal","checkpoint","goal"]){const b=makeButton(role[0].toUpperCase()+role.slice(1),()=>this.setSelectedEditorRole(role));this.editorInspectorRoleButtons[role]=b;roleInspectorRow.appendChild(b);}panel.appendChild(roleInspectorRow);
-
-    const dirTitle=document.createElement("div");dirTitle.textContent="Directional Scale (adds to one side; opposite side stays fixed)";dirTitle.style.cssText="font-weight:bold;margin:10px 0 5px;font-size:12px";panel.appendChild(dirTitle);
-    const dirGrid=document.createElement("div");dirGrid.style.cssText="display:grid;grid-template-columns:1fr 1fr;gap:4px";
-    this.editorDirectionalFields={};
-    for(const [key,label] of [["x+","+X"],["x-","-X"],["y+","+Y"],["y-","-Y"],["z+","+Z"],["z-","-Z"]]){const f=makeField(label,0,.1,v=>this.editorDirectionalScaleChanged(key,v));this.editorDirectionalFields[key]=f.input;dirGrid.appendChild(f.wrap);}panel.appendChild(dirGrid);
-
-    const startInfo = document.createElement("div");
-    startInfo.style.cssText = "font-size:12px;margin-top:7px;padding:6px;background:rgba(0,255,80,.08);border-radius:6px";
-    this.editorStartInfo = startInfo; panel.appendChild(startInfo);
-
-    const gridTitle = document.createElement("div");
-    gridTitle.textContent = "Grid / Snap"; gridTitle.style.cssText = "font-weight:bold;margin:12px 0 6px;border-bottom:1px solid rgba(255,255,255,.2);padding-bottom:4px"; panel.appendChild(gridTitle);
-    const gridRow = document.createElement("div"); gridRow.style.display="grid"; gridRow.style.gridTemplateColumns="1fr 1fr"; gridRow.style.gap="5px";
-    const gf=makeField("Grid Size",this.editorGridSize,1,v=>{this.editorGridSize=Math.max(2,Math.round(v));this.createEditorGrid();});
-    const sf=makeField("Step",this.editorGridStep,.25,v=>{this.editorGridStep=Math.max(.25,Number(v)||1);this.createEditorGrid();});
-    this.editorGridSizeField=gf.input; this.editorGridStepField=sf.input; gridRow.append(gf.wrap,sf.wrap); panel.appendChild(gridRow);
-    const snapWrap=document.createElement("label"); snapWrap.style.cssText="display:flex;align-items:center;gap:7px;font-size:12px;margin-top:5px";
-    const snap=document.createElement("input"); snap.type="checkbox"; snap.checked=this.editorSnapEnabled; snap.addEventListener("change",()=>this.editorSnapEnabled=snap.checked);
-    snapWrap.append(snap,document.createTextNode("Snap to grid (hold Shift to disable while dragging)")); panel.appendChild(snapWrap);
-
-    // Axis selection is now done directly with the X/Y/Z keys while transforming.
-    // The old side-panel X/Y/Z buttons were redundant and have been removed.
-    this.editorAxisButtons={};
-
-    const status=document.createElement("div"); status.style.cssText="font-size:12px;min-height:42px;margin-top:9px;white-space:pre-line;opacity:.9"; this.editorStatusElement=status; panel.appendChild(status);
-
-    const fileInput=document.createElement("input"); fileInput.type="file"; fileInput.accept=".json,.txt,application/json,text/plain"; fileInput.style.display="none";
-    fileInput.addEventListener("change",e=>{const file=e.target.files?.[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{try{this.loadEditorData(JSON.parse(String(reader.result)));}catch(err){this.editorSetStatus("Import failed: "+err.message);}};reader.readAsText(file);e.target.value="";});
-    this.editorImportFileInput=fileInput; panel.appendChild(fileInput);
-
-    const panelWrap=document.createElement("div");
-    Object.assign(panelWrap.style,{position:"absolute",top:"12px",left:"12px",width:"330px",maxHeight:"calc(100vh - 24px)",pointerEvents:"none",transition:"transform .18s ease"});
-    panel.style.maxHeight="calc(100vh - 24px)";
-    panelWrap.appendChild(panel);
-    const collapseTab=makeButton("◀",()=>{
-      const collapsed=panelWrap.dataset.collapsed==="1";
-      panelWrap.dataset.collapsed=collapsed?"0":"1";
-      panelWrap.style.transform=collapsed?"translateX(0)":"translateX(-302px)";
-      collapseTab.textContent=collapsed?"◀":"▶";
-    });
-    Object.assign(collapseTab.style,{position:"absolute",right:"-30px",top:"14px",width:"30px",height:"54px",padding:"0",borderRadius:"0 8px 8px 0",fontSize:"16px",pointerEvents:"auto",zIndex:"2"});
-    panelWrap.appendChild(collapseTab);
-    ui.appendChild(panelWrap);
-
-    const right=document.createElement("div");
-    Object.assign(right.style,{position:"absolute",left:"360px",top:"12px",width:"260px",padding:"10px",background:"rgba(10,10,10,.78)",borderRadius:"9px",pointerEvents:"none",fontSize:"12px"});
-    right.innerHTML=`<b>Camera</b><br>W/A/S/D move • Q/E vertical<br>RMB look • MMB pan • Wheel zoom<br><br><b>Modes</b><br>1 Select • 2 Place • 3 Scale • 4 Rotate<br><br><b>Selection</b><br>Ctrl-click toggle • Shift-click range • Ctrl+A all<br>Scale: drag handles • hold X/Y/Z for one axis<br>Rotate: drag colored rings • 15° steps • Shift = smooth`;
-    ui.appendChild(right);
-    this.editorRightInfo=right;
-
-    const placePanel=document.createElement("div");
-    Object.assign(placePanel.style,{position:"absolute",right:"12px",top:"12px",width:"260px",padding:"10px",background:"rgba(10,10,10,.9)",border:"1px solid rgba(255,255,255,.3)",borderRadius:"10px",boxSizing:"border-box",pointerEvents:"auto",backdropFilter:"blur(8px)"});
-    const placeTitle=document.createElement("div");placeTitle.textContent="PLACE MODE";Object.assign(placeTitle.style,{fontWeight:"bold",fontSize:"17px",marginBottom:"7px"});placePanel.appendChild(placeTitle);
-
-    // Preview stays at the top; everything else is placed below it.
-    placePanel.appendChild(paletteCanvas);
-    placePanel.appendChild(paletteTitle);
-    placePanel.appendChild(paletteCard);
-
-    this.editorPlacePanel=placePanel;
-    ui.appendChild(placePanel);
-    placePanel.style.display=this.editorMode==="place"?"block":"none";
-
-    const info=document.createElement("div"); Object.assign(info.style,{position:"absolute",right:"12px",bottom:"12px",padding:"8px 10px",background:"rgba(10,10,10,.78)",borderRadius:"8px",fontSize:"12px",pointerEvents:"none"}); this.editorSelectedInfo=info; ui.appendChild(info);
-
-    document.body.appendChild(ui); this.editorUI=ui;
-    this.editorAxisIndicator = null;
-    this.editorUpdateModeButtons(); this.updateEditorRoleButtons();
-  },
-
-  createEditorPalettePreview() {
-    this.disposeEditorPalettePreview();
-    const canvas=this.editorPaletteCanvas; if(!canvas)return;
-    const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true});
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2)); renderer.setSize(230,130,false);
-    renderer.outputColorSpace=THREE.SRGBColorSpace;
-    const scene=new THREE.Scene(); scene.background=new THREE.Color(0x111111);
-    const camera=new THREE.PerspectiveCamera(35,230/130,.1,100); camera.position.set(4,3,5); camera.lookAt(0,0,0);
-    scene.add(new THREE.AmbientLight(0xffffff,.7)); const light=new THREE.DirectionalLight(0xffffff,1.2); light.position.set(4,6,5); scene.add(light);
-    this.editorPaletteRenderer=renderer; this.editorPaletteScene=scene; this.editorPaletteCamera=camera;
-    const animate=()=>{if(!this.editorPaletteRenderer)return;this.editorPaletteAnimation+=.01;this.updateEditorPalettePreview();renderer.render(scene,camera);this._paletteRAF=requestAnimationFrame(animate);};
-    animate();
-  },
-
   disposeEditorPalettePreview() {
     if(this._paletteRAF)cancelAnimationFrame(this._paletteRAF); this._paletteRAF=null;
     if(this.editorPaletteScene){this.editorPaletteScene.traverse(o=>{if(o.geometry)o.geometry.dispose();if(o.material){if(Array.isArray(o.material))o.material.forEach(m=>m.dispose?.());else o.material.dispose?.();}});}
@@ -1882,26 +1535,10 @@ const Game = {
   setEditorPalettePreviewVisible(visible){
     if(this.editorPaletteCanvas)this.editorPaletteCanvas.style.display=visible?"block":"none";
   },
-
-  updateEditorPalettePreview() {
-    const scene=this.editorPaletteScene;if(!scene)return;
-    while(scene.children.length>2){const o=scene.children.pop();if(o.geometry)o.geometry.dispose();if(o.material)o.material.dispose?.();}
-    const role=this.editorPlacementRole; const mesh=new THREE.Mesh(new THREE.BoxGeometry(2.4,1.2,2.0),this.createEditorMaterial(role,false)); mesh.userData={w:2.4,h:1.2,d:2,side:this.editorPlacementSide||"x"}; scene.add(mesh); mesh.rotation.y=this.editorPaletteAnimation;
-    if(role!=="normal"){
-      const trigger=this.createEditorTriggerVisual(mesh,role,true); if(trigger)mesh.add(trigger);
-    }
-  },
-
-  updateEditorRoleButtons(){for(const [r,b] of Object.entries(this.editorRoleButtons||{}))b.style.background=r===this.editorPlacementRole?"#3a6ea5":"#222";for(const [side,b] of Object.entries(this.editorGateSideButtons||{}))b.style.background=side===(this.editorPlacementSide||"x")?"#3a6ea5":"#222";},
-  updateEditorAxisIndicator(){for(const [a,b] of Object.entries(this.editorAxisButtons||{}))b.style.background=a===this.editorAxis?"#3a6ea5":"#222";},
-
-  editorUpdateModeButtons(){for(const [mode,b] of Object.entries(this.editorModeButtons||{}))b.style.background=mode===this.editorMode?"#3a6ea5":"#222";},
   editorSetStatus(message){if(this.editorStatusElement)this.editorStatusElement.textContent=message;},
   updateEditorStatus(){if(!this.isEditor())return;const count=this.editorSelectedObjects.length+(this.editorStartSelected?1:0);let t=this.editorMode==="place"?`PLACE: ${this.editorPlacementRole} block • click to place (Place stays active).`:this.editorMode==="scale"?`SCALE: drag handles • hold X/Y/Z for one-axis scaling.`:this.editorMode==="rotate"?`ROTATE: drag colored rings • 15° steps • Shift = smooth.`:count?`Selected ${count} object${count===1?"":"s"}.`:"SELECT: click a block or Start.";t+=`\nObjects: ${this.editorObjects.length} • Grid: ${this.editorGridVisible?"ON":"OFF"} • Snap: ${this.editorSnapEnabled?"ON":"OFF"} • Align: ${this.editorAutoAlign?"ON":"OFF"}`;if(this.editorLockedAxis)t+=` • ${this.editorLockedAxis.toUpperCase()} movement locked`;this.editorSetStatus(t);if(this.editorSelectedInfo)this.editorSelectedInfo.textContent=`${this.editorMode.toUpperCase()} • ${count} selected • ${this.editorObjects.length} blocks`;if(this.editorStartInfo)this.editorStartInfo.textContent=`Start: ${this.editorStart.x.toFixed(2)}, ${this.editorStart.y.toFixed(2)}, ${this.editorStart.z.toFixed(2)}${this.editorStartSelected?" • SELECTED":""}`;},
 
   createEditorGrid(){if(!this.isEditor())return;if(this.editorGrid?.parent)this.editorGrid.parent.remove(this.editorGrid);const divisions=Math.max(1,Math.round(this.editorGridSize/this.editorGridStep));this.editorGrid=new THREE.GridHelper(this.editorGridSize,divisions,0x888888,0x444444);this.editorGrid.position.y=0;this.editorGrid.visible=this.editorGridVisible;this.scene.add(this.editorGrid);},
-
-  createEditorStartMarker(){this.removeEditorStartMarker();const g=new THREE.Group();g.userData={editorStart:true,editorOnly:true};const ring=new THREE.Mesh(new THREE.TorusGeometry(.65,.1,8,24),new THREE.MeshBasicMaterial({color:0x33ff66,depthTest:false}));ring.rotation.x=Math.PI/2;const stem=new THREE.Mesh(new THREE.ConeGeometry(.3,.8,4),new THREE.MeshBasicMaterial({color:0x33ff66,depthTest:false}));stem.position.y=.7;g.add(ring,stem);g.position.set(this.editorStart.x,this.editorStart.y,this.editorStart.z);this.scene.add(g);this.editorStartMarker=g;},
   updateEditorStartMarker(){if(!this.editorStartMarker)return;this.editorStartMarker.visible=!!this.editorShowMarkersThroughWalls;this.editorStartMarker.position.set(this.editorStart.x,this.editorStart.y,this.editorStart.z);this.editorStartMarker.scale.setScalar(this.editorStartSelected?1.2:1);},
   removeEditorStartMarker(){if(this.editorStartMarker?.parent)this.editorStartMarker.parent.remove(this.editorStartMarker);this.editorStartMarker?.traverse(o=>{o.geometry?.dispose?.();o.material?.dispose?.();});this.editorStartMarker=null;},
 
@@ -1937,22 +1574,20 @@ const Game = {
     if(!block)return; if(block.userData.roleVisual){block.remove(block.userData.roleVisual);block.userData.roleVisual.traverse(o=>{o.geometry?.dispose?.();o.material?.dispose?.();});block.userData.roleVisual=null;}
     const role=block.userData.type||"normal"; if(role!=="normal"){const visual=this.createEditorTriggerVisual(block,role);if(visual){block.add(visual);block.userData.roleVisual=visual;}}
   },
-  updateAllEditorRoleVisuals(){for(const o of this.editorObjects)this.updateEditorRoleLabel(o);},
-  updateEditorRoleLabel(block){const v=block.userData?.roleVisual;if(v?.userData?.label)v.userData.label.visible=this.editorShowTriggers && this.editorShowMarkersThroughWalls;v?.traverse?.(o=>{if(o.material&&"depthTest" in o.material)o.material.depthTest=!this.editorShowMarkersThroughWalls;});},
 
   makeEditorMesh(data){
     const role=(data.type==="checkpoint"||data.type==="goal")?data.type:"normal";
-    const mesh=new THREE.Mesh(new THREE.BoxGeometry(Math.max(.25,data.w||1),Math.max(.25,data.h||1),Math.max(.25,data.d||1)),this.createEditorMaterial(role,false));
+    const shape=data.shape==="ramp"||data.shape==="curve"?data.shape:"box";const mesh=new THREE.Mesh(buildGeometry(shape,Math.max(.25,data.w||1),Math.max(.25,data.h||1),Math.max(.25,data.d||1)),this.createEditorMaterial(role,false));
     mesh.position.set(Number(data.x)||0,Number(data.y)||0,Number(data.z)||0);mesh.rotation.set(Number(data.rotation?.x)||0,Number(data.rotation?.y)||0,Number(data.rotation?.z)||0);
-    mesh.userData={editorObject:true,type:role,w:Math.max(.25,data.w||1),h:Math.max(.25,data.h||1),d:Math.max(.25,data.d||1),side:data.side==="z"?"z":"x",groupId:Number(data.groupId)||null};
+    mesh.userData={editorObject:true,shape,type:role,w:Math.max(.25,data.w||1),h:Math.max(.25,data.h||1),d:Math.max(.25,data.d||1),side:data.side==="z"?"z":"x",groupId:Number(data.groupId)||null};
     mesh.castShadow=true;mesh.receiveShadow=true;this.scene.add(mesh);this.editorObjects.push(mesh);this.updateEditorRoleVisual(mesh);return mesh;
   },
 
-  syncEditorFromCurrentLevel(){if(!this.isEditor())return;const source=this.activeCustomData?.platforms||this.activeCustomData;for(const o of this.editorObjects.slice())this.removeEditorObject(o);this.editorObjects=[];if(Array.isArray(source))for(const d of source){if(!d||typeof d!=="object")continue;this.makeEditorMesh({x:Number(d.x)||0,y:Number(d.y)||0,z:Number(d.z)||0,w:Number(d.w)||1,h:Number(d.h)||1,d:Number(d.d)||1,type:d.type||"normal",side:d.side||"x",rotation:d.rotation||{}});}if(this.activeCustomData?.start)this.editorStart={x:Number(this.activeCustomData.start.x)||0,y:Number(this.activeCustomData.start.y)||2,z:Number(this.activeCustomData.start.z)||0};this.updateEditorStartMarker();this.updateEditorSelectionUI();},
+  syncEditorFromCurrentLevel(){if(!this.isEditor())return;const source=this.activeCustomData?.platforms||this.activeCustomData;for(const o of this.editorObjects.slice())this.removeEditorObject(o);this.editorObjects=[];if(Array.isArray(source))for(const d of source){if(!d||typeof d!=="object")continue;this.makeEditorMesh({x:Number(d.x)||0,y:Number(d.y)||0,z:Number(d.z)||0,w:Number(d.w)||1,h:Number(d.h)||1,d:Number(d.d)||1,shape:d.shape,type:d.type||"normal",side:d.side||"x",rotation:d.rotation||{}});}if(this.activeCustomData?.start)this.editorStart={x:Number(this.activeCustomData.start.x)||0,y:Number(this.activeCustomData.start.y)||2,z:Number(this.activeCustomData.start.z)||0};this.updateEditorStartMarker();this.updateEditorSelectionUI();},
 
-  loadEditorData(raw){let data=raw;if(Array.isArray(data))data={name:"Imported Level",platforms:data};if(!data||typeof data!=="object")throw new Error("No level data found.");const platforms=Array.isArray(data.platforms)?data.platforms:[];this.activeCustomData={name:data.name||"Imported Level",start:data.start||{x:0,y:2,z:0},platforms:platforms};this.editorLevelName=this.activeCustomData.name;this.editorStart={x:Number(data.start?.x)||0,y:Number(data.start?.y)||2,z:Number(data.start?.z)||0};for(const o of this.editorObjects.slice())this.removeEditorObject(o);this.editorObjects=[];for(const d of platforms){if(!d||typeof d!=="object")continue;this.makeEditorMesh({x:Number(d.x)||0,y:Number(d.y)||0,z:Number(d.z)||0,w:Number(d.w)||1,h:Number(d.h)||1,d:Number(d.d)||1,type:d.type||"normal",side:d.side||"x",rotation:d.rotation||{}});}this.activeLevelStart={...this.editorStart};this.clearEditorSelection();this.updateEditorStartMarker();this.editorResetHistory();this.editorRecordHistory("Import level");this.editorSetStatus("Imported level successfully.");},
+  loadEditorData(raw){let data=raw;if(Array.isArray(data))data={name:"Imported Level",platforms:data};if(!data||typeof data!=="object")throw new Error("No level data found.");const platforms=Array.isArray(data.platforms)?data.platforms:[];this.activeCustomData={name:data.name||"Imported Level",start:data.start||{x:0,y:2,z:0},platforms:platforms};this.editorLevelName=this.activeCustomData.name;this.editorStart={x:Number(data.start?.x)||0,y:Number(data.start?.y)||2,z:Number(data.start?.z)||0};for(const o of this.editorObjects.slice())this.removeEditorObject(o);this.editorObjects=[];for(const d of platforms){if(!d||typeof d!=="object")continue;this.makeEditorMesh({x:Number(d.x)||0,y:Number(d.y)||0,z:Number(d.z)||0,w:Number(d.w)||1,h:Number(d.h)||1,d:Number(d.d)||1,shape:d.shape,type:d.type||"normal",side:d.side||"x",rotation:d.rotation||{}});}this.activeLevelStart={...this.editorStart};this.clearEditorSelection();this.updateEditorStartMarker();this.editorResetHistory();this.editorRecordHistory("Import level");this.editorSetStatus("Imported level successfully.");},
 
-  getEditorLevelData(){return{name:this.editorLevelName||"Untitled Level",start:{x:Number(this.editorStart.x.toFixed(2)),y:Number(this.editorStart.y.toFixed(2)),z:Number(this.editorStart.z.toFixed(2))},platforms:this.editorObjects.map(o=>({x:Number(o.position.x.toFixed(2)),y:Number(o.position.y.toFixed(2)),z:Number(o.position.z.toFixed(2)),w:Number((o.userData.w||1).toFixed(2)),h:Number((o.userData.h||1).toFixed(2)),d:Number((o.userData.d||1).toFixed(2)),rotation:{x:Number(o.rotation.x.toFixed(4)),y:Number(o.rotation.y.toFixed(4)),z:Number(o.rotation.z.toFixed(4))},type:o.userData.type||"normal",side:o.userData.side||"x",groupId:o.userData.groupId||null}))};},
+  getEditorLevelData(){return{name:this.editorLevelName||"Untitled Level",start:{x:Number(this.editorStart.x.toFixed(2)),y:Number(this.editorStart.y.toFixed(2)),z:Number(this.editorStart.z.toFixed(2))},platforms:this.editorObjects.map(o=>({x:Number(o.position.x.toFixed(2)),y:Number(o.position.y.toFixed(2)),z:Number(o.position.z.toFixed(2)),w:Number((o.userData.w||1).toFixed(2)),h:Number((o.userData.h||1).toFixed(2)),d:Number((o.userData.d||1).toFixed(2)),rotation:{x:Number(o.rotation.x.toFixed(4)),y:Number(o.rotation.y.toFixed(4)),z:Number(o.rotation.z.toFixed(4))},shape:o.userData.shape||"box",type:o.userData.type||"normal",side:o.userData.side||"x",groupId:o.userData.groupId||null}))};},
 
   exportEditorLevel(){const json=JSON.stringify(this.getEditorLevelData(),null,2);const blob=new Blob([json],{type:"application/json"});const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=`${(this.editorLevelName||"custom_level").replace(/[^a-z0-9_-]+/gi,"_")}.json`;document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);this.editorSetStatus("Level exported.");},
 
@@ -1971,8 +1606,6 @@ const Game = {
     this.updateEditorCamera(true);this.editorResetHistory();this.editorRecordHistory("Return to editor");
     const pm=document.getElementById("pauseMenu");if(pm){pm.classList.add("hidden");pm.classList.remove("visible");}
   },
-
-  ensureEditorPreview(force=false){if(this.editorMode!=="place")return;if(this.editorPreview&&!force)return;this.removeEditorPreview();const role=this.editorPlacementRole;const mesh=new THREE.Mesh(new THREE.BoxGeometry(2,1,2),this.createEditorMaterial(role,true));mesh.userData={editorOnly:true,type:role,w:2,h:1,d:2,side:this.editorPlacementSide||"x"};if(role!=="normal"){const gate=this.createEditorTriggerVisual(mesh,role,true);if(gate)mesh.add(gate);}this.editorPreview=mesh;this.scene.add(mesh);this.updateEditorPreviewFromPointer();},
   removeEditorPreview(){if(this.editorPreview?.parent)this.editorPreview.parent.remove(this.editorPreview);this.editorPreview?.geometry?.dispose?.();this.editorPreview?.material?.dispose?.();this.editorPreview=null;},
 
   getEditorPlacementPoint(clientX,clientY){if(!this.camera||!this.isEditor())return null;const rect=this.renderer.domElement.getBoundingClientRect();this.editorPointer.x=((clientX-rect.left)/rect.width)*2-1;this.editorPointer.y=-((clientY-rect.top)/rect.height)*2+1;this.editorRaycaster.setFromCamera(this.editorPointer,this.camera);const editable=this.editorObjects.filter(o=>o!==this.editorPreview);const hits=this.editorRaycaster.intersectObjects(editable,false);if(hits.length){const hit=hits[0];const box=new THREE.Box3().setFromObject(hit.object);return{x:hit.point.x,y:box.max.y,z:hit.point.z};}const plane=new THREE.Plane(new THREE.Vector3(0,1,0),0),point=new THREE.Vector3();if(this.editorRaycaster.ray.intersectPlane(plane,point))return{x:point.x,y:0,z:point.z};return null;},
@@ -1989,8 +1622,8 @@ const Game = {
   editorPlaceAt(clientX,clientY){
     const raw=this.getEditorPlacementPoint(clientX,clientY);
     if(!raw)return;
-    const w=2,h=1,d=2;
-    const mesh=this.makeEditorMesh({x:this.editorSnap(raw.x),y:raw.y+h/2,z:this.editorSnap(raw.z),w,h,d,type:this.editorPlacementRole,side:this.editorPlacementSide||"x",rotation:{x:0,y:0,z:0}});
+    const {shape,w,h,d}=this.blockType();
+    const mesh=this.makeEditorMesh({x:this.editorSnap(raw.x),y:raw.y+h/2,z:this.editorSnap(raw.z),w,h,d,shape,type:this.editorPlacementRole,side:this.editorPlacementSide||"x",rotation:{x:0,y:this.editorPlacementRotation,z:0}});
     if(this.editorAutoAlign)this.autoAlignObjectToNearbyBlocks(mesh);
     this.selectEditorObject(mesh,{additive:false});
     this.editorRecordHistory("Place block");
@@ -2097,7 +1730,7 @@ const Game = {
     }
   },
 
-  updateEditorSelectionUI(){const obj=this.editorSelectedObjects.length===1?this.editorSelectedObjects[0]:null;const selectionKey=obj?.uuid||"none";if(this.editorDirectionalScaleSelectionKey!==selectionKey){this.editorDirectionalScaleSelectionKey=selectionKey;this.editorDirectionalScaleValues={};}const f=this.editorFields||{};const vals=this.editorStartSelected&&!obj?{x:this.editorStart.x,y:this.editorStart.y,z:this.editorStart.z,w:1,h:1,d:1,rx:0,ry:0,rz:0}:obj?{x:obj.position.x,y:obj.position.y,z:obj.position.z,w:obj.userData.w,h:obj.userData.h,d:obj.userData.d,rx:THREE.MathUtils.radToDeg(obj.rotation.x),ry:THREE.MathUtils.radToDeg(obj.rotation.y),rz:THREE.MathUtils.radToDeg(obj.rotation.z)}:{x:0,y:0,z:0,w:1,h:1,d:1,rx:0,ry:0,rz:0};for(const[k,input]of Object.entries(f))input.value=Number(vals[k]??0).toFixed(k.startsWith("r")?1:2);if(this.editorDirectionalFields){for(const key of Object.keys(this.editorDirectionalFields))this.editorDirectionalFields[key].value=Number(this.editorDirectionalScaleValues[key]||0).toFixed(2);}for(const [role,b] of Object.entries(this.editorInspectorRoleButtons||{}))b.style.background=obj&&obj.userData.type===role?"#3a6ea5":"#222";if(this.editorLevelNameField)this.editorLevelNameField.value=this.editorLevelName||"Untitled Level";},
+  updateEditorSelectionUI(){const obj=this.editorSelectedObjects.length===1?this.editorSelectedObjects[0]:null;const selectionKey=obj?.uuid||"none";if(this.editorDirectionalScaleSelectionKey!==selectionKey){this.editorDirectionalScaleSelectionKey=selectionKey;this.editorDirectionalScaleValues={};}const f=this.editorFields||{};const vals=this.editorStartSelected&&!obj?{x:this.editorStart.x,y:this.editorStart.y,z:this.editorStart.z,w:1,h:1,d:1,rx:0,ry:0,rz:0}:obj?{x:obj.position.x,y:obj.position.y,z:obj.position.z,w:obj.userData.w,h:obj.userData.h,d:obj.userData.d,rx:THREE.MathUtils.radToDeg(obj.rotation.x),ry:THREE.MathUtils.radToDeg(obj.rotation.y),rz:THREE.MathUtils.radToDeg(obj.rotation.z)}:{x:0,y:0,z:0,w:1,h:1,d:1,rx:0,ry:0,rz:0};for(const[k,input]of Object.entries(f))input.value=Number(vals[k]??0).toFixed(k.startsWith("r")?1:2);if(this.editorDirectionalFields){for(const key of Object.keys(this.editorDirectionalFields))this.editorDirectionalFields[key].value=Number(this.editorDirectionalScaleValues[key]||0).toFixed(2);}for(const [role,b] of Object.entries(this.editorInspectorRoleButtons||{}))b.classList.toggle("active",!!obj&&obj.userData.type===role);if(this.editorLevelNameField)this.editorLevelNameField.value=this.editorLevelName||"Untitled Level";},
 
   editorFieldChanged(key,value){if(!Number.isFinite(value))return;const objs=this.editorSelectedObjects;if(this.editorStartSelected&&!objs.length&&(key==="x"||key==="y"||key==="z")){this.editorStart[key]=value;this.updateEditorStartMarker();this.editorRecordHistory("Edit start");return;}if(!objs.length)return;if(key==="x"||key==="y"||key==="z"){const base=objs[0].position[key];const delta=value-base;for(const o of objs)o.position[key]+=delta;if(this.editorStartSelected)this.editorStart[key]+=delta;}else if(key==="w"||key==="h"||key==="d"){const base=objs[0].userData[key]||1;const factor=Math.max(.05,value/base);this.scaleEditorSelection(factor,key);}else if(key.startsWith("r")){const axis=key[1];const target=THREE.MathUtils.degToRad(value);const delta=target-objs[0].rotation[axis];for(const o of objs)o.rotation[axis]+=delta;}this.updateEditorAllGeometry();this.updateEditorSelectionHelper();this.updateEditorSelectionUI();this.editorRecordHistory("Edit fields");},
 
@@ -2280,10 +1913,10 @@ const Game = {
     return this.editorRaycaster.ray.clone();
   },
 
-  updateEditorAllGeometry(){for(const o of this.editorObjects){const w=o.userData.w,h=o.userData.h,d=o.userData.d;const old=o.geometry;o.geometry=this.applyConsistentBoxUVs(new THREE.BoxGeometry(w,h,d),w,h,d);old?.dispose?.();this.updateEditorRoleVisual(o);}},
+  updateEditorAllGeometry(){for(const o of this.editorObjects){const w=o.userData.w,h=o.userData.h,d=o.userData.d;const p=o.geometry.parameters;if(p.width===w&&p.height===h&&p.depth===d){this.updateEditorRoleVisual(o);continue;}const old=o.geometry;o.geometry=buildGeometry(o.userData.shape,w,h,d);old?.dispose?.();this.updateEditorRoleVisual(o);}},
 
   rotateSelected(){const objs=this.editorSelectedObjects;if(!objs.length)return;const axis=this.editorAxis;for(const o of objs)o.rotation[axis]+=Math.PI/2;this.updateEditorSelectionHelper();this.updateEditorSelectionUI();this.editorRecordHistory("Rotate");},
-  duplicateSelected(){const clones=[];for(const o of this.editorSelectedObjects){const c=this.makeEditorMesh({x:o.position.x+this.editorGridStep,y:o.position.y,z:o.position.z,w:o.userData.w,h:o.userData.h,d:o.userData.d,type:o.userData.type,side:o.userData.side||"x",rotation:{x:o.rotation.x,y:o.rotation.y,z:o.rotation.z}});clones.push(c);}if(clones.length){this.editorSelectedObjects=clones;this.editorSelected=clones[clones.length-1];this.updateEditorSelectionHelper();this.updateEditorSelectionUI();this.editorRecordHistory("Duplicate");}},
+  duplicateSelected(){const clones=[];for(const o of this.editorSelectedObjects){const c=this.makeEditorMesh({x:o.position.x+this.editorGridStep,y:o.position.y,z:o.position.z,w:o.userData.w,h:o.userData.h,d:o.userData.d,shape:o.userData.shape,type:o.userData.type,side:o.userData.side||"x",rotation:{x:o.rotation.x,y:o.rotation.y,z:o.rotation.z}});clones.push(c);}if(clones.length){this.editorSelectedObjects=clones;this.editorSelected=clones[clones.length-1];this.updateEditorSelectionHelper();this.updateEditorSelectionUI();this.editorRecordHistory("Duplicate");}},
   deleteSelected(){if(this.editorStartSelected&&!this.editorSelectedObjects.length){this.editorStartSelected=false;this.updateEditorStartMarker();this.editorRecordHistory("Delete start");return;}for(const o of this.editorSelectedObjects.slice())this.removeEditorObject(o);this.clearEditorSelection();this.editorRecordHistory("Delete");},
   removeEditorObject(obj){if(!obj)return;const i=this.editorObjects.indexOf(obj);if(i>=0)this.editorObjects.splice(i,1);if(this.editorSelectedObjects)this.editorSelectedObjects=this.editorSelectedObjects.filter(o=>o!==obj);if(obj.parent)obj.parent.remove(obj);obj.traverse(o=>{if(o!==obj){o.geometry?.dispose?.();o.material?.dispose?.();}});obj.geometry?.dispose?.();obj.material?.dispose?.();},
 
@@ -2690,11 +2323,17 @@ const Game = {
   },
 
   editorHandleKeydown(e){if(!this.isEditor())return;const active=document.activeElement;if(active&&["INPUT","TEXTAREA","SELECT"].includes(active.tagName))return;const key=e.key.toLowerCase();this.editorShiftHeld=e.shiftKey;
-    if(key==="escape"){this.editorMode="select";if(this.editorPlacePanel)this.editorPlacePanel.style.display="none";if(this.editorRightInfo)this.editorRightInfo.style.display="block";this.removeEditorPreview();this.setEditorPalettePreviewVisible(false);this.updateEditorSelectionHelper();this.editorUpdateModeButtons();this.updateEditorStatus();return;}
-    if(key==="1"){this.editorMode="select";if(this.editorPlacePanel)this.editorPlacePanel.style.display="none";if(this.editorRightInfo)this.editorRightInfo.style.display="block";this.removeEditorPreview();this.setEditorPalettePreviewVisible(false);this.updateEditorSelectionHelper();this.editorUpdateModeButtons();return;}
-    if(key==="2"){this.editorMode="place";if(this.editorPlacePanel)this.editorPlacePanel.style.display="block";if(this.editorRightInfo)this.editorRightInfo.style.display="none";this.ensureEditorPreview();this.setEditorPalettePreviewVisible(true);this.updateEditorSelectionHelper();this.editorUpdateModeButtons();return;}
-    if(key==="3"){this.editorMode="scale";if(this.editorPlacePanel)this.editorPlacePanel.style.display="none";if(this.editorRightInfo)this.editorRightInfo.style.display="block";this.removeEditorPreview();this.setEditorPalettePreviewVisible(false);this.updateEditorSelectionHelper();this.editorUpdateModeButtons();this.updateEditorStatus();return;}
-    if(key==="4"){this.editorMode="rotate";if(this.editorPlacePanel)this.editorPlacePanel.style.display="none";if(this.editorRightInfo)this.editorRightInfo.style.display="block";this.removeEditorPreview();this.setEditorPalettePreviewVisible(false);this.updateEditorSelectionHelper();this.editorUpdateModeButtons();this.updateEditorStatus();return;}
+    if(key===" "){e.preventDefault();this.editorHeldTransformKeys.space=true;return;}
+    if(key==="control"){this.editorHeldTransformKeys.ctrl=true;return;}
+    const modes={escape:"select","1":"select","2":"place","3":"scale","4":"rotate"};
+    if(modes[key]){this.setEditorMode(modes[key]);return;}
+    const held=this.editorHeldTransformKeys;
+    if(e.ctrlKey&&["w","a","s","d","q","e"].includes(key)){
+      e.preventDefault();
+      // While flying, Ctrl means "down", not a shortcut.
+      if(this.editorOrbiting||held.w||held.s||held.space||!["a","d"].includes(key)){held[key]=true;return;}
+    }
+    if(key==="r"&&this.editorMode==="place"){this.rotatePlacement();return;}
     if((e.ctrlKey||e.metaKey)&&key==="a"){e.preventDefault();this.editorSelectedObjects=this.editorObjects.slice();this.editorSelected=this.editorSelectedObjects.at(-1)||null;this.editorStartSelected=false;this.updateEditorSelectionHelper();this.updateEditorSelectionUI();this.updateEditorStatus();return;}
     if((e.ctrlKey||e.metaKey)&&key==="z"){e.preventDefault();this.editorUndo();return;}if((e.ctrlKey||e.metaKey)&&key==="y"){e.preventDefault();this.editorRedo();return;}if((e.ctrlKey||e.metaKey)&&key==="d"){e.preventDefault();this.duplicateSelected();return;}
     if(key==="delete"||key==="backspace"){e.preventDefault();this.deleteSelected();return;}
@@ -2709,7 +2348,7 @@ const Game = {
         }else{
           this.editorHeldTransformKeys[key]=true;
           this.editorAxis=key;
-          this.updateEditorAxisIndicator();
+          
           if(this.editorMode==="scale")this.updateEditorScaleHandleVisibility();
         }
       }else this.updateEditorAxisConstraintRay();
@@ -2735,13 +2374,13 @@ const Game = {
       }
       return;
     }
-    if(e.ctrlKey)this.editorHeldTransformKeys.ctrl=true;
     if(["w","a","s","d","q","e"].includes(key)){this.editorHeldTransformKeys[key]=true;return;}
   },
   editorHandleKeyup(e){
     const key=e.key.toLowerCase();
     this.editorShiftHeld=e.shiftKey;
-    if(key==="control"||key==="meta")delete this.editorHeldTransformKeys.ctrl;
+    if(key==="control")delete this.editorHeldTransformKeys.ctrl;
+    if(key===" "){delete this.editorHeldTransformKeys.space;return;}
     if(["x","y","z"].includes(key)){
       delete this.editorHeldTransformKeys[key];
       if(this.editorMode==="scale")this.updateEditorSelectionHelper();
@@ -2949,20 +2588,18 @@ const Game = {
   editorUndo(){if(this.editorHistoryIndex<=0)return;this.editorHistoryIndex--;this.editorHistoryApplying=true;this.editorRestoreState(this.editorHistory[this.editorHistoryIndex].state);this.editorHistoryApplying=false;this.editorSetStatus("Undo: "+this.editorHistory[this.editorHistoryIndex+1]?.label);},
   editorRedo(){if(this.editorHistoryIndex>=this.editorHistory.length-1)return;this.editorHistoryIndex++;this.editorHistoryApplying=true;this.editorRestoreState(this.editorHistory[this.editorHistoryIndex].state);this.editorHistoryApplying=false;this.editorSetStatus("Redo: "+this.editorHistory[this.editorHistoryIndex]?.label);},
 
-  toggleEditorKeybinds(){if(this.editorKeybindModal){this.editorKeybindModal.remove();this.editorKeybindModal=null;return;}const m=document.createElement("div");Object.assign(m.style,{position:"fixed",inset:"0",zIndex:"2000",background:"rgba(0,0,0,.7)",display:"flex",alignItems:"center",justifyContent:"center",pointerEvents:"auto"});const card=document.createElement("div");Object.assign(card.style,{width:"min(620px,90vw)",maxHeight:"80vh",overflowY:"auto",background:"#151515",color:"white",padding:"20px",borderRadius:"12px",boxShadow:"0 12px 50px rgba(0,0,0,.5)"});card.innerHTML=`<h2 style="margin-top:0">Editor Keybinds</h2><b>Modes</b><br>1 Select • 2 Place • 3 Scale • 4 Rotate • Escape Select<br><br><b>Selection</b><br>Ctrl-click toggle • Shift-click range • Ctrl+A select all • Shift+G group • Delete remove<br><br><b>Movement</b><br>Arrow keys nudge relative to camera • Shift = farther nudge • Ctrl = smooth movement • C/V vertical • X/Y/Z = temporary axis • Shift+X/Y/Z = freeze that movement axis (press again to unlock)<br><br><b>Camera</b><br>W/A/S/D move • Q/E vertical • RMB camera look • MMB pan • Wheel zoom<br><br><b>Rotation</b><br>Rotate mode: drag X/Y/Z rings • 15° steps • Shift = smooth • R = 90°<br><br><b>History</b><br>Ctrl+Z undo • Ctrl+Y redo<br><br><b>Snapping</b><br>Shift temporarily disables snapping while dragging • Auto-align snaps nearby block faces flush with no gap.`;const close= document.createElement("button");close.textContent="Close";close.style.cssText="margin-top:14px;padding:8px 14px";close.onclick=()=>this.toggleEditorKeybinds();card.appendChild(close);m.appendChild(card);document.body.appendChild(m);this.editorKeybindModal=m;},
-
   updateEditor(delta){
     if(!this.isEditor())return;
     const k=this.editorHeldTransformKeys;
-    const camSpeed=this.editorShiftHeld?24:(k.ctrl?3.5:10);
+    const camSpeed=this.editorShiftHeld?24:10;
     const forward=new THREE.Vector3(0,0,-1).applyQuaternion(this.camera.quaternion).normalize();
     const right=new THREE.Vector3(1,0,0).applyQuaternion(this.camera.quaternion).normalize();
     if(k.w)this.camera.position.addScaledVector(forward,camSpeed*delta);
     if(k.s)this.camera.position.addScaledVector(forward,-camSpeed*delta);
     if(k.a)this.camera.position.addScaledVector(right,-camSpeed*delta);
     if(k.d)this.camera.position.addScaledVector(right,camSpeed*delta);
-    if(k.q)this.camera.position.y-=camSpeed*delta;
-    if(k.e)this.camera.position.y+=camSpeed*delta;
+    if(k.q||k.ctrl)this.camera.position.y-=camSpeed*delta;
+    if(k.e||k.space)this.camera.position.y+=camSpeed*delta;
     this.updateEditorKeyboardTransform(delta);
     if(k.r&&k.shift){for(const o of this.editorSelectedObjects)o.rotation[this.editorAxis]+=delta*2.8;this.updateEditorSelectionHelper();this.updateEditorSelectionUI();}
     this.updateEditorCamera(false);
@@ -3243,12 +2880,12 @@ const Game = {
         return;
       }
 
-      if (e.ctrlKey && key === "w") {
+      if (e.ctrlKey && ["w","a","s","d"].includes(key)) {
         e.preventDefault();
       }
 
       if (this.isMenu()) {
-        if (key === "enter") {
+        if (key === "enter" && document.activeElement === document.body && !this.mainMenu.classList.contains("hidden")) {
           this.startGame();
         }
         return;
@@ -3281,31 +2918,10 @@ const Game = {
         }
       }
 
-      if (key === "r") {
-        if (this.lastCheckpoint) {
-          this.player.position.copy(this.lastCheckpoint);
-        } else {
-          this.player.position.set(0, 5, 0);
-        }
+      if (key === "r") this.respawn();
 
-        this.velocity.set(0, 0, 0);
-        this.moveVelocity.set(0, 0, 0);
-
-        this.isWallRunning = false;
-        this.isWallSliding = false;
-        this.isWallClinging = false;
-
-        this.wallRunTimer = 0;
-        this.wallJumpLockTimer = 0;
-        this.wallJumpCooldown = 0;
-        this.wallJumpStaminaTimer = 0;
-        this.isTouchingWall = false;
-
-        this.wallJumpDrainTarget = this.maxStamina;
-        this.respawnRefill = true;
-      }
-
-      if (e.code === "Space") {
+      if (e.code === "Space" && !e.repeat) {
+        e.preventDefault();
         this.jumpHeld = true;
         this.jumpBufferTimer = this.jumpBufferTime;
       }
@@ -3376,242 +2992,11 @@ const Game = {
       this.renderer.setSize(window.innerWidth, window.innerHeight);
     });
   },
-
-  // ==============================
-  // MOVEMENT
-  // ==============================
-  updateMovement(delta) {
-    if (!this.toggleSprintEnabled) {
-      this.isSprinting = !!(this.keys["shift"] || this.keys["shiftleft"] || this.keys["shiftright"]);
-    }
-
-    const grounded = this.canJump;
-
-    if (grounded) {
-      const regenSpeed = 1.3;
-      const t = this.stamina / this.maxStamina;
-      const regenFactor = 1 - (t * t);
-
-      this.stamina += regenFactor * regenSpeed * this.maxStamina * delta;
-    }
-
-    const wallJumpStaminaActive = this.wallJumpStaminaTimer > 0;
-
-    // A walljump and wall-cling/run/slide are mutually exclusive stamina states.
-    // This prevents the wall-cling drain and wall-jump drain from stacking.
-    if (wallJumpStaminaActive) {
-      this.stamina -= this.wallJumpDrainRate * delta;
-      this.wallJumpStaminaTimer = Math.max(
-        0,
-        this.wallJumpStaminaTimer - delta
-      );
-    }
-    else if (this.isWallRunning) {
-      this.stamina -= this.wallRunDrain * delta;
-      this.wallRunTimer -= delta;
-    }
-    else if (this.isWallClinging) {
-      this.stamina -= this.wallClingDrain * delta;
-    }
-    else if (this.isWallSliding) {
-      this.stamina -= this.wallSlideDrain * delta;
-    }
-
-    this.stamina = THREE.MathUtils.clamp(
-      this.stamina,
-      0,
-      this.maxStamina
-    );
-
-    const noStamina = this.stamina <= 0.01;
-
-    if (noStamina) {
-      this.stamina = 0;
-      // Keep the sprint input/toggle active. Sprint speed simply becomes unavailable
-      // until stamina starts recovering.
-      this.isWallRunning = false;
-      this.isWallClinging = false;
-      this.isWallSliding = false;
-    }
-
-    if (
-      this.isWallRunning &&
-      (
-        this.wallRunTimer <= 0 ||
-        this.canJump ||
-        !this.isSprinting ||
-        noStamina
-      )
-    ) {
-      this.isWallRunning = false;
-    }
-
-    const forward = new THREE.Vector3(
-      Math.sin(this.cameraRotation),
-      0,
-      Math.cos(this.cameraRotation)
-    );
-
-    const right = new THREE.Vector3(
-      forward.z,
-      0,
-      -forward.x
-    );
-
-    const inputLocked = this.wallJumpLockTimer > 0;
-
-    this.moveDirection.set(0, 0, 0);
-
-    if (!inputLocked) {
-      if (this.keys["w"]) this.moveDirection.add(forward);
-      if (this.keys["s"]) this.moveDirection.sub(forward);
-      if (this.keys["d"]) this.moveDirection.sub(right);
-      if (this.keys["a"]) this.moveDirection.add(right);
-    }
-
-    if (this.moveDirection.lengthSq() > 0) {
-      this.moveDirection.normalize();
-    }
-
-    let targetSpeed = this.maxSpeed;
-
-    if (this.isSprinting && this.stamina > 0.01) {
-      targetSpeed *= this.sprintMultiplier;
-    }
-
-    if (this.isWallRunning) {
-      targetSpeed = this.wallRunSpeed;
-    }
-
-    const targetVelocity =
-      this.moveDirection.clone().multiplyScalar(targetSpeed);
-
-    const accel =
-      this.canJump ? this.acceleration : this.airAcceleration;
-
-    const t2 = 1 - Math.exp(-accel * delta);
-
-    if (!inputLocked) {
-      this.moveVelocity.lerp(targetVelocity, t2);
-    }
-
-    if (this.moveDirection.lengthSq() === 0) {
-      const frictionAmount =
-        this.canJump ? this.friction : this.airFriction;
-
-      this.moveVelocity.multiplyScalar(
-        Math.max(0, 1 - frictionAmount * delta)
-      );
-    }
-
-    this.player.position.x += this.moveVelocity.x * delta;
-    this.player.position.z += this.moveVelocity.z * delta;
-
-    let foundWall = false;
-    let shouldCling = false;
-    let shouldSlide = false;
-
-    this.isTouchingWall = false;
-
-    if (!this.canJump && !noStamina && this.wallJumpMovementLockTimer <= 0 && !wallJumpStaminaActive) {
-      const wallDistance = this.playerRadius + 0.05;
-
-      const checks = [
-        { dir: new THREE.Vector3(1,0,0), normal: new THREE.Vector3(-1,0,0) },
-        { dir: new THREE.Vector3(-1,0,0), normal: new THREE.Vector3(1,0,0) },
-        { dir: new THREE.Vector3(0,0,1), normal: new THREE.Vector3(0,0,-1) },
-        { dir: new THREE.Vector3(0,0,-1), normal: new THREE.Vector3(0,0,1) }
-      ];
-
-      for (const check of checks) {
-        const raycaster = new THREE.Raycaster(
-          this.player.position,
-          check.dir,
-          0,
-          wallDistance
-        );
-
-        const hits = raycaster.intersectObjects(this.colliders);
-
-        if (hits.length === 0) continue;
-
-        foundWall = true;
-        this.isTouchingWall = true;
-
-        this.wallNormal.copy(check.normal);
-
-        const wallDot =
-          this.moveDirection.dot(check.normal.clone().negate());
-
-        const holdingTowardWall = wallDot > 0.5;
-        const sprinting = this.isSprinting;
-
-        // During the smooth wall-jump stamina drain, do not also activate
-        // wall-running/clinging/sliding stamina drain.
-        if (wallJumpStaminaActive) {
-          break;
-        }
-
-        if (
-          sprinting &&
-          holdingTowardWall &&
-          this.moveDirection.lengthSq() > 0 &&
-          this.stamina > 0
-        ) {
-          if (!this.isWallRunning) {
-            this.isWallRunning = true;
-            this.wallRunTimer = this.wallRunDuration;
-          }
-
-          this.velocity.y = Math.max(
-            this.velocity.y,
-            this.wallRunUpSpeed
-          );
-        }
-        else if (
-          holdingTowardWall &&
-          !this.isWallRunning &&
-          this.stamina > 0
-        ) {
-          shouldCling = true;
-
-          if (this.velocity.y < -this.wallClingSpeed) {
-            this.velocity.y = -this.wallClingSpeed;
-          }
-        }
-        else if (
-          !this.isWallRunning &&
-          this.stamina > 0
-        ) {
-          shouldSlide = true;
-
-          if (this.velocity.y < -this.wallSlideSpeed) {
-            this.velocity.y = -this.wallSlideSpeed;
-          }
-        }
-
-        break;
-      }
-    }
-
-    this.isWallClinging = shouldCling;
-    this.isWallSliding = shouldSlide;
-
-    if (!foundWall) {
-      this.isWallRunning = false;
-      this.isTouchingWall = false;
-    }
-
-    if (this.canJump) {
-      this.isWallRunning = false;
-      this.isWallSliding = false;
-      this.isWallClinging = false;
-    }
-  },
   
   checkGoalTrigger() {
     if (this.levelCompleting || this.isVictory) return;
-    const playerBox = new THREE.Box3().setFromObject(this.player);
+    const p = this.player.position;
+    const playerBox = new THREE.Box3(new THREE.Vector3(p.x - .5, p.y - 1, p.z - .5), new THREE.Vector3(p.x + .5, p.y + 1, p.z + .5));
     const unlocked = this.checkpointsCollected >= this.totalCheckpoints;
 
     for (const goalTrigger of (this.goalTriggers || [])) {
@@ -3656,7 +3041,7 @@ const Game = {
       trigger.userData.collected=true;
       this.checkpointsCollected++;
       this.lastCheckpoint=trigger.position.clone();
-      this.lastCheckpoint.y+=2;
+      this.lastCheckpoint.y+=(Number(trigger.userData.blockData?.h)||1)/2+1.5; // stand on top of the block
       this.checkpointAnimating=true;
       this.animateTriggerGateDisappear(trigger,.25);
       setTimeout(()=>{
@@ -3666,53 +3051,6 @@ const Game = {
       },300);
       break;
     }
-  },
-
-  updateGoalCounter() {
-    if (!this.goalCounterMesh || !this.goalCounterCtx) return;
-
-    const ctx = this.goalCounterCtx;
-    const canvas = this.goalCounterCanvas;
-    const sprite = this.goalCounterMesh;
-
-    const distance = this.player.position.distanceTo(sprite.position);
-
-    let resolution = 256;
-    if (distance < 40) resolution = 512;
-    if (distance < 20) resolution = 1024;
-
-    if (canvas.width !== resolution) {
-      canvas.width = resolution;
-      canvas.height = resolution / 2;
-      sprite.material.map.needsUpdate = true;
-    }
-
-    const visible = distance < 120;
-    sprite.visible = visible;
-
-    const scale = Math.max(2, 8 - distance * 0.05);
-    sprite.scale.set(scale * 2, scale, 1);
-
-    if (!visible) return;
-
-    sprite.lookAt(this.camera.position);
-
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    const unlocked = this.checkpointsCollected >= this.totalCheckpoints;
-    ctx.fillStyle = unlocked ? "#ff4444" : "#aaaaaa";
-
-    ctx.font = `bold ${canvas.height * 0.45}px Arial`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-
-    ctx.fillText(
-      `${this.checkpointsCollected}/${this.totalCheckpoints}`,
-      canvas.width / 2,
-      canvas.height / 2
-    );
-
-    sprite.material.map.needsUpdate = true;
   },
 
   createTriggerMaterial(baseColor) {
@@ -3746,268 +3084,6 @@ const Game = {
       if(t<1)requestAnimationFrame(animate);
     };
     requestAnimationFrame(animate);
-  },
-
-  animateShrinkToFloor(mesh, duration = 0.25) {
-    const startTime = performance.now();
-    const startScale = mesh.scale.clone();
-    const startY = mesh.position.y;
-    const originalHeight = mesh.geometry.parameters.height;
-
-    const animate = (time) => {
-      const elapsed = (time - startTime) / 1000;
-      const t = Math.min(elapsed / duration, 1);
-      const ease = 1 - Math.pow(1 - t, 3);
-
-      mesh.scale.x = THREE.MathUtils.lerp(startScale.x, 0, ease);
-      mesh.scale.z = THREE.MathUtils.lerp(startScale.z, 0, ease);
-      mesh.scale.y = THREE.MathUtils.lerp(startScale.y, 0.05, ease);
-
-      const currentHeight = originalHeight * mesh.scale.y;
-
-      mesh.position.y = startY - (originalHeight - currentHeight) / 2;
-
-      if (t < 1) {
-        requestAnimationFrame(animate);
-      }
-    };
-
-    requestAnimationFrame(animate);
-  },
-  
-  // ==============================
-  // GRAVITY & JUMPING
-  // ==============================
-  updateGravity(delta) {
-    let gravityForce = this.gravity;
-
-    if (this.jumpHeld && this.velocity.y > 0) {
-      gravityForce *= 0.45;
-    }
-
-    if (this.velocity.y < 0) {
-      gravityForce *= 1.4;
-    }
-
-    this.velocity.y -= gravityForce * delta;
-
-    if (this.canJump) {
-      this.coyoteTimer = this.coyoteTime;
-    } else {
-      this.coyoteTimer -= delta;
-    }
-
-    this.jumpBufferTimer -= delta;
-
-    const touchingWall =
-      this.isWallSliding ||
-      this.isWallClinging ||
-      this.isWallRunning;
-
-    const canGroundJump =
-      this.jumpBufferTimer > 0 &&
-      this.coyoteTimer > 0 &&
-      !touchingWall;
-
-    const canWallJump =
-      this.jumpBufferTimer > 0 &&
-      this.isTouchingWall &&
-      !this.canJump &&
-      this.wallJumpCooldown <= 0 &&
-      this.stamina >= this.staminaCostJump;
-
-    if (canGroundJump) {
-      this.velocity.y = this.jumpStrength;
-
-      this.jumpBufferTimer = 0;
-      this.coyoteTimer = 0;
-      this.canJump = false;
-      this.isWallSliding = false;
-      this.isWallClinging = false;
-      this.isWallRunning = false;
-    } else if (canWallJump) {
-      // Jump upward and directly away from the wall.
-      this.velocity.y = this.wallJumpForce || this.jumpStrength;
-
-      this.moveVelocity.x =
-        this.wallNormal.x * this.wallJumpSideForce;
-
-      this.moveVelocity.z =
-        this.wallNormal.z * this.wallJumpSideForce;
-
-      // Push slightly away from the wall so collision resolution
-      // does not immediately cancel the wall-jump momentum.
-      this.player.position.x +=
-        this.wallNormal.x * this.wallJumpPushOut;
-
-      this.player.position.z +=
-        this.wallNormal.z * this.wallJumpPushOut;
-
-      // Start the smooth wall-jump stamina drain.
-      // Defaults remove 20 stamina over 0.5 seconds.
-      this.wallJumpStaminaTimer = this.wallJumpStaminaDuration;
-
-      // Prevent an immediate re-grab of the same wall.
-      this.wallJumpCooldown = this.wallJumpCooldownTime;
-      this.wallJumpLockTimer = 0.25;
-      this.wallJumpMovementLockTimer = 0.12;
-
-      this.jumpBufferTimer = 0;
-      this.isTouchingWall = false;
-      this.isWallSliding = false;
-      this.isWallClinging = false;
-      this.isWallRunning = false;
-    }
-
-    this.player.position.y += this.velocity.y * delta;
-  },
-
-  // ==============================
-  // COLLISIONS
-  // ==============================
-  checkCollisions() {
-    this.canJump = false;
-
-    const pos = this.player.position;
-
-    const playerBox = new THREE.Box3(
-      new THREE.Vector3(pos.x - this.playerWidth, pos.y - this.playerRadius, pos.z - this.playerWidth),
-      new THREE.Vector3(pos.x + this.playerWidth, pos.y + this.playerRadius, pos.z + this.playerWidth)
-    );
-
-    const predictedPos = pos.clone().add(
-      this.moveVelocity.clone().multiplyScalar(this.delta)
-    );
-
-    const predictedBox = new THREE.Box3(
-      new THREE.Vector3(predictedPos.x - this.playerWidth, predictedPos.y - this.playerRadius, predictedPos.z - this.playerWidth),
-      new THREE.Vector3(predictedPos.x + this.playerWidth, predictedPos.y + this.playerRadius, predictedPos.z + this.playerWidth)
-    );
-
-    let grounded = false;
-
-    for (const collider of this.colliders) {
-      const box = new THREE.Box3().setFromObject(collider);
-
-      if (!playerBox.intersectsBox(box) && !predictedBox.intersectsBox(box)) continue;
-
-      const overlapX = Math.min(
-        box.max.x - playerBox.min.x,
-        playerBox.max.x - box.min.x
-      );
-
-      const overlapY = Math.min(
-        box.max.y - playerBox.min.y,
-        playerBox.max.y - box.min.y
-      );
-
-      const overlapZ = Math.min(
-        box.max.z - playerBox.min.z,
-        playerBox.max.z - box.min.z
-      );
-
-      const minOverlap = Math.min(
-        overlapX,
-        overlapY,
-        overlapZ
-      );
-
-      const isAbovePlatform = pos.y >= box.max.y - 0.3;
-
-      if (
-        minOverlap === overlapY &&
-        pos.y < box.min.y &&
-        this.velocity.y > 0
-      ) {
-        pos.y = box.min.y - this.playerRadius;
-        this.velocity.y = 0;
-        this.jumpHeld = false;
-        continue;
-      }
-
-      if (
-        (minOverlap === overlapY || isAbovePlatform) &&
-        pos.y >= box.max.y - 0.1 &&
-        this.velocity.y <= 0
-      ) {
-        pos.y = box.max.y + this.playerRadius;
-        this.velocity.y = 0;
-        grounded = true;
-        this.canJump = true;
-        this.jumpHeld = false;
-        continue;
-      }
-
-      if (
-        (minOverlap === overlapX || minOverlap === overlapZ) &&
-        !isAbovePlatform
-      ) {
-        if (overlapX < overlapZ) {
-          if (pos.x < collider.position.x) {
-            pos.x -= overlapX;
-            this.wallNormal.set(-1, 0, 0);
-          } else {
-            pos.x += overlapX;
-            this.wallNormal.set(1, 0, 0);
-          }
-
-          // Only stop movement when actually moving into the wall.
-          if (this.moveVelocity.dot(this.wallNormal) < 0) {
-            this.moveVelocity.x = 0;
-          }
-
-        } else {
-          if (pos.z < collider.position.z) {
-            pos.z -= overlapZ;
-            this.wallNormal.set(0, 0, -1);
-          } else {
-            pos.z += overlapZ;
-            this.wallNormal.set(0, 0, 1);
-          }
-
-          // Only stop movement when actually moving into the wall.
-          if (this.moveVelocity.dot(this.wallNormal) < 0) {
-            this.moveVelocity.z = 0;
-          }
-        }
-      }
-    }
-
-    if (grounded) {
-      this.isWallSliding = false;
-      this.isWallClinging = false;
-    }
-
-    if (pos.y < -20) {
-      if (this.lastCheckpoint) {
-        this.player.position.copy(this.lastCheckpoint);
-      } else {
-        this.player.position.set(0, 5, 0);
-      }
-
-      this.velocity.set(0, 0, 0);
-      this.moveVelocity.set(0, 0, 0);
-
-      this.isWallRunning = false;
-      this.isWallSliding = false;
-      this.isWallClinging = false;
-
-      this.wallRunTimer = 0;
-      this.wallJumpLockTimer = 0;
-      this.wallJumpCooldown = 0;
-      this.wallJumpStaminaTimer = 0;
-      this.wallJumpMovementLockTimer = 0;
-      this.isTouchingWall = false;
-
-      this.wallJumpDrainTarget = this.maxStamina;
-      this.respawnRefill = true;
-    }
-  },
-
-  getHalfHeight(object) {
-    return (
-      object.geometry.parameters.height / 2
-    );
   },
 
   // ==============================
@@ -4137,18 +3213,6 @@ const Game = {
   // ==============================
   update(delta) {
     this.levelStartTriggerGrace = Math.max(0, (this.levelStartTriggerGrace || 0) - delta);
-    if (this.wallJumpDrainTarget !== undefined) {
-      this.stamina = THREE.MathUtils.lerp(
-        this.stamina,
-        this.wallJumpDrainTarget,
-        0.25
-      );
-
-      if (Math.abs(this.stamina - this.wallJumpDrainTarget) < 0.1) {
-        this.stamina = this.wallJumpDrainTarget;
-        this.wallJumpDrainTarget = undefined;
-      }
-    }
     this.updateStaminaUI();
     this.updateCheckpointHUD();
 
@@ -4178,37 +3242,19 @@ const Game = {
       this.goalTrigger = null;
     }
 
-    this.wallJumpLockTimer = Math.max(0, (this.wallJumpLockTimer || 0) - delta);
-    this.wallJumpCooldown = Math.max(0, (this.wallJumpCooldown || 0) - delta);
-    this.wallJumpMovementLockTimer = Math.max(0, (this.wallJumpMovementLockTimer || 0) - delta);
-    this.wallJumpStaminaCooldown = Math.max(0, (this.wallJumpStaminaCooldown || 0) - delta);
+    this.updateWindLines(delta);
 
-    this.playerRadius = this.playerHeight / 2;
-
-    // Branching for menu / editor / orbit camera
-    if (typeof this.isMenu === "function" && this.isMenu()) {
+    if (this.isMenu()) {
       this.updateMenuCamera(delta);
-      return;
-    }
-
-    if (typeof this.isEditor === "function" && this.isEditor()) {
+    } else if (this.isEditor()) {
       this.updateEditor(delta);
-      return;
-    }
-
-    if (typeof this.isPaused === "function" && this.isPaused()) {
-      this.updateGravity(delta);
-      this.checkCollisions();
-      this.checkGoalTrigger();
-      this.updateCamera(delta);
-      return;
-    }
-
-    if (typeof this.isPlaying === "function" && this.isPlaying()) {
-      this.delta = delta;
-      this.updateMovement(delta);
-      this.updateGravity(delta);
-      this.checkCollisions();
+    } else if (this.isPlaying()) {
+      this.wallJumpLockTimer = Math.max(0, this.wallJumpLockTimer - delta);
+      this.wallJumpCooldown = Math.max(0, this.wallJumpCooldown - delta);
+      this.wallJumpMovementLockTimer = Math.max(0, this.wallJumpMovementLockTimer - delta);
+      this.lungeTimer = Math.max(0, this.lungeTimer - delta);
+      this.updatePhysics(delta);
+      this.animateCharacter(delta);
       this.checkGoalTrigger();
       this.updateCamera(delta);
     }
@@ -4237,4 +3283,5 @@ const Game = {
 // START
 // ==============================
 
+Object.assign(Game, physics, character, editorUI);
 Game.init();
